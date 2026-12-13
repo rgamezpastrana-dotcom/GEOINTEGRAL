@@ -388,20 +388,33 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
 
             {/* Tabla Comparativa de Doble Fuente */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Fuente 1: Reanálisis Satelital 20 Años */}
+              {/* Fuente 1: Reanálisis Climatológico 30 Años (OMM 1991-2020) */}
               <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
                 <div className="flex items-center space-x-2 text-xs font-bold text-slate-800 pb-2 border-b border-slate-200">
                   <Satellite className="w-4 h-4 text-blue-600" />
-                  <span>FUENTE 1: Reanálisis Satelital Multi-anual</span>
+                  <span>FUENTE 1: Normal Climatológica OMM (30 Años)</span>
                 </div>
                 <div className="mt-3 space-y-2 text-xs">
                   <div>
-                    <span className="text-slate-500 block text-[11px]">Proveedor / Base:</span>
+                    <span className="text-slate-500 block text-[11px]">Proveedor / Base Activa:</span>
                     <strong className="text-slate-800">{dv.primarySource.name}</strong>
                   </div>
-                  <div>
-                    <span className="text-slate-500 block text-[11px]">Periodo de Normales:</span>
-                    <span className="text-slate-700">{dv.primarySource.period}</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <div>
+                      <span className="text-slate-500 block text-[11px]">Periodo de Normales:</span>
+                      <span className="text-slate-700 font-medium">{dv.primarySource.period}</span>
+                    </div>
+                    {dv.primarySource.spatialResolution && (
+                      <div>
+                        <span className="text-slate-500 block text-[11px]">Resolución / Cota Celda:</span>
+                        <span className="text-slate-700">
+                          {dv.primarySource.spatialResolution}
+                          {dv.primarySource.gridElevationMeters !== null && dv.primarySource.gridElevationMeters !== undefined
+                            ? ` (${dv.primarySource.gridElevationMeters} m)`
+                            : ''}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200/60 font-mono">
                     <div className="bg-white p-2 rounded border border-slate-200">
@@ -502,7 +515,7 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                 </span>
               </div>
               <span className="text-[11px] text-slate-500">
-                Instituto de Geografía UNAM • SMN / CONAGUA • NASA POWER
+                Copernicus ERA5-Land • NASA POWER • SMN / CONAGUA • UNAM
               </span>
             </div>
           </div>
@@ -522,14 +535,41 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
         {/* CONTENIDO DE PESTAÑA 4: TABLA DE NORMALES MENSUALES */}
         {activeTab === 'table' && (
           <div className="space-y-4">
+            {/* Barra de metadatos de integridad de la normal */}
+            {climate.sourceMetadata && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-700">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span>
+                    <strong className="text-slate-900">Fuente:</strong> {climate.sourceMetadata.providerName}
+                  </span>
+                  <span>
+                    <strong className="text-slate-900">Periodo:</strong> {climate.sourceMetadata.period}
+                  </span>
+                  <span>
+                    <strong className="text-slate-900">Malla:</strong> {climate.sourceMetadata.spatialResolution}
+                  </span>
+                </div>
+                <div className="flex items-center gap-3 font-mono text-[11px]">
+                  {climate.sourceMetadata.gridElevationMeters !== null && (
+                    <span className="text-slate-600">
+                      Cota celda: <strong className="text-slate-900">{climate.sourceMetadata.gridElevationMeters} m</strong>
+                    </span>
+                  )}
+                  <span className="text-slate-600">
+                    HR Media: <strong className="text-blue-700">{climate.avgHumidity !== null ? `${climate.avgHumidity}%` : 'N/D'}</strong>
+                  </span>
+                </div>
+              </div>
+            )}
+
             <div className="overflow-x-auto rounded-xl border border-slate-200">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
                   <tr>
                     <th className="px-3 py-2.5">Mes</th>
-                    <th className="px-3 py-2.5 text-right text-rose-700">T. Máx (°C)</th>
+                    <th className="px-3 py-2.5 text-right text-rose-700">T. Máx Media (°C)</th>
                     <th className="px-3 py-2.5 text-right text-amber-700">T. Media (°C)</th>
-                    <th className="px-3 py-2.5 text-right text-sky-700">T. Mín (°C)</th>
+                    <th className="px-3 py-2.5 text-right text-sky-700">T. Mín Media (°C)</th>
                     <th className="px-3 py-2.5 text-right text-blue-700">Precip. (mm)</th>
                     <th className="px-3 py-2.5 text-right text-slate-600">% Anual Precip.</th>
                   </tr>
@@ -542,25 +582,31 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                     return (
                       <tr key={m.month} className="hover:bg-slate-50/80 transition-colors">
                         <td className="px-3 py-2 font-sans font-medium text-slate-800">{m.month}</td>
-                        <td className="px-3 py-2 text-right text-rose-600 font-semibold">{m.tempMax}°</td>
-                        <td className="px-3 py-2 text-right text-amber-600 font-bold">{m.tempAvg}°</td>
-                        <td className="px-3 py-2 text-right text-sky-600 font-semibold">{m.tempMin}°</td>
-                        <td className="px-3 py-2 text-right text-blue-700 font-bold">{m.precipitationMm}</td>
+                        <td className="px-3 py-2 text-right text-rose-600 font-semibold">{m.tempMax.toFixed(1)}°</td>
+                        <td className="px-3 py-2 text-right text-amber-600 font-bold">{m.tempAvg.toFixed(1)}°</td>
+                        <td className="px-3 py-2 text-right text-sky-600 font-semibold">{m.tempMin.toFixed(1)}°</td>
+                        <td className="px-3 py-2 text-right text-blue-700 font-bold">{m.precipitationMm.toFixed(1)}</td>
                         <td className="px-3 py-2 text-right text-slate-500">{percent}%</td>
                       </tr>
                     );
                   })}
                   <tr className="bg-slate-50 font-bold border-t-2 border-slate-200">
-                    <td className="px-3 py-2.5 font-sans text-slate-900">Total Anual / Media</td>
-                    <td className="px-3 py-2.5 text-right text-rose-700 font-mono">{climate.annualMaxTemp}°C</td>
-                    <td className="px-3 py-2.5 text-right text-amber-800 font-mono">{climate.annualMeanTemp}°C</td>
-                    <td className="px-3 py-2.5 text-right text-sky-800 font-mono">{climate.annualMinTemp}°C</td>
-                    <td className="px-3 py-2.5 text-right text-blue-800 font-mono">{climate.annualPrecipitation} mm</td>
+                    <td className="px-3 py-2.5 font-sans text-slate-900">Media Anual / Total Precip.</td>
+                    <td className="px-3 py-2.5 text-right text-rose-700 font-mono">{climate.annualMaxTemp.toFixed(1)}°C</td>
+                    <td className="px-3 py-2.5 text-right text-amber-800 font-mono">{climate.annualMeanTemp.toFixed(1)}°C</td>
+                    <td className="px-3 py-2.5 text-right text-sky-800 font-mono">{climate.annualMinTemp.toFixed(1)}°C</td>
+                    <td className="px-3 py-2.5 text-right text-blue-800 font-mono">{climate.annualPrecipitation.toFixed(1)} mm</td>
                     <td className="px-3 py-2.5 text-right text-slate-700">100.0%</td>
                   </tr>
                 </tbody>
               </table>
             </div>
+
+            {climate.sourceMetadata?.tempRangeMethod === 'diurnal_range_derived' && (
+              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                <strong>Nota metodológica del respaldo NASA POWER / MERRA-2:</strong> Las columnas T. Máx Media y T. Mín Media se calculan a partir de la temperatura media mensual (T2M) y la amplitud térmica diurna media (T2M_RANGE / 2), en lugar de los parámetros de extremos absolutos de NASA POWER.
+              </div>
+            )}
 
             {/* NOTA DEL SITIO */}
             <div className="p-3.5 bg-slate-900 text-slate-200 rounded-xl border border-slate-800 text-xs">

@@ -1,6 +1,6 @@
 {
   "name": "Coordenadas y Análisis Territorial",
-  "description": "Explorador geográfico con Google Maps para determinar coordenadas DD, DMS y UTM, altitud msnm, clima Köppen adaptado por Enriqueta García, climograma mensual, rutas terrestres por carretera y localidades cercanas con rumbo y distancia, exportable a PDF y CSV.",
+  "description": "Explorador geográfico con cartografía abierta sin claves API (OpenFreeMap, OpenStreetMap, OpenTopoMap y Sentinel-2 EOX) para determinar coordenadas DD, DMS y UTM, altitud msnm, clima Köppen adaptado por Enriqueta García, climograma mensual, rutas terrestres por carretera y localidades cercanas con rumbo y distancia, exportable a PDF, CSV y PNG.",
   "requestFramePermissions": [
     "geolocation"
   ],

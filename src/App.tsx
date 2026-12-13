@@ -2,20 +2,20 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Header } from './components/Header';
 import { SearchBar } from './components/SearchBar';
 import { MapSection } from './components/MapSection';
-import { CoordinatesPanel } from './components/CoordinatesPanel';
-import { ElevationPanel } from './components/ElevationPanel';
-import { ClimatePanel } from './components/ClimatePanel';
-import { NearbyLocalitiesPanel } from './components/NearbyLocalitiesPanel';
-import { Coordinates, LocationReport, NearbyLocality, TerrestrialRoute } from './types';
+import { ModuleNavBar } from './components/ModuleNavBar';
+import { TerritorialModule } from './components/modules/TerritorialModule';
+import { ClimateModule } from './components/modules/ClimateModule';
+import { ReliefModule } from './components/modules/ReliefModule';
+import { useReliefAnalysis } from './hooks/useReliefAnalysis';
+import { Coordinates, LocationReport, NearbyLocality, OpenBasemapId, TerrestrialRoute } from './types';
+import { DEFAULT_BASEMAP_ID, getBasemapDefinition } from './config/basemaps';
+import { AppModuleId } from './config/modules';
+import type { MapViewportSnapshot } from './utils/exportMapPng';
 import { getFullDMS, toUTM } from './utils/geo';
 import { getClimateData, getElevation, getNearbyLocalities } from './utils/climateAndElevation';
 import { calculateTerrestrialRoute } from './utils/routing';
 import { VisitCounterBadge } from './components/VisitCounterBadge';
 import { AlertTriangle, Loader2 } from 'lucide-react';
-
-const GOOGLE_MAPS_API_KEY =
-  (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string) ||
-  'AIzaSyDmfqJu2TV9P6ZmLth0lKNBHVUxtjVMav8';
 
 // Punto de inicio representativo (Zócalo de Ciudad de México)
 const INITIAL_COORDS: Coordinates = {
@@ -43,7 +43,7 @@ function createBaseReport(coords: Coordinates, customName?: string): LocationRep
       annualMaxTemp: 0,
       annualMinTemp: 0,
       annualPrecipitation: 0,
-      avgHumidity: 0,
+      avgHumidity: null,
       climateType: 'Consultando normales climatológicas...',
       description: '',
       monthly: [],
@@ -73,40 +73,7 @@ async function reverseGeocodeSafe(
   let administrativeArea = '';
   let country = '';
 
-  // 1. Geocodificación inversa con Google Maps Geocoder si está cargado (con timeout de 3.5s)
-  if (typeof window !== 'undefined' && (window as any).google?.maps?.Geocoder) {
-    try {
-      const geocoder = new (window as any).google.maps.Geocoder();
-      const geoRes = await new Promise<any[]>((resolve) => {
-        const timer = setTimeout(() => resolve([]), 3500);
-        geocoder.geocode({ location: coords }, (results: any[], status: string) => {
-          clearTimeout(timer);
-          if (status === 'OK' && results) {
-            resolve(results);
-          } else {
-            resolve([]);
-          }
-        });
-      });
-
-      if (geoRes.length > 0) {
-        address = geoRes[0].formatted_address || '';
-        for (const comp of geoRes[0].address_components || []) {
-          if (comp.types.includes('locality') && !localityName) {
-            localityName = comp.long_name;
-          } else if (comp.types.includes('administrative_area_level_1')) {
-            administrativeArea = comp.long_name;
-          } else if (comp.types.includes('country')) {
-            country = comp.long_name;
-          }
-        }
-      }
-    } catch {
-      // continuar con respaldo abierto
-    }
-  }
-
-  // 2. Respaldo rápido y de alta disponibilidad: ArcGIS World Geocoder reverseGeocode (timeout 4s)
+  // 1. Geocodificación inversa abierta de alta disponibilidad: ArcGIS World Geocoder (timeout 4s)
   if (!localityName || !country) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
@@ -139,7 +106,7 @@ async function reverseGeocodeSafe(
     }
   }
 
-  // 3. Respaldo terciario Nominatim (con timeout estricto de 3.5s)
+  // 2. Respaldo abierto Nominatim / OpenStreetMap (con timeout estricto de 3.5s)
   if (!localityName || !country) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
@@ -193,8 +160,31 @@ export default function App() {
   const [isLoadingRoute, setIsLoadingRoute] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [visitCount, setVisitCount] = useState<number | null>(null);
-  const mapInstanceRef = useRef<google.maps.Map | null>(null);
+  const [activeBasemap, setActiveBasemap] = useState<OpenBasemapId>(DEFAULT_BASEMAP_ID);
+  const [activeModule, setActiveModule] = useState<AppModuleId>('territorial');
+  const [pdfExportError, setPdfExportError] = useState<{
+    message: string;
+    alternatives: OpenBasemapId[];
+  } | null>(null);
+  const [isRetryingPdf, setIsRetryingPdf] = useState(false);
+  const viewportRef = useRef<MapViewportSnapshot>({
+    center: INITIAL_COORDS,
+    zoom: 11,
+    bounds: {
+      north: INITIAL_COORDS.lat + 0.12,
+      south: INITIAL_COORDS.lat - 0.12,
+      east: INITIAL_COORDS.lng + 0.18,
+      west: INITIAL_COORDS.lng - 0.18,
+    },
+  });
+  const [mapViewport, setMapViewport] = useState<MapViewportSnapshot>(viewportRef.current);
   const analysisRequestIdRef = useRef<number>(0);
+
+  const relief = useReliefAnalysis(
+    coordinates,
+    activeModule === 'relief',
+    mapViewport
+  );
 
   // Realiza el análisis integral de una coordenada geográfica de forma progresiva y con timeouts
   const performGeographicAnalysis = useCallback(
@@ -416,11 +406,86 @@ export default function App() {
     performGeographicAnalysis(coords, name);
   };
 
+  const getMapViewport = useCallback(() => viewportRef.current, []);
+
+  const handleRetryPdfWithAlternative = async (altBasemap: OpenBasemapId | null) => {
+    if (!report || isRetryingPdf) return;
+    setIsRetryingPdf(true);
+    try {
+      const { exportToPDF } = await import('./utils/exportReport');
+      if (altBasemap) {
+        await exportToPDF(report, {
+          viewport: viewportRef.current,
+          mapType: altBasemap,
+          selectedLocality,
+        });
+      } else {
+        await exportToPDF(report);
+      }
+      setPdfExportError(null);
+    } catch (err) {
+      console.error('Error al reintentar exportación PDF:', err);
+      setErrorMessage('No fue posible generar el PDF con la capa alternativa. Intenta exportar con OSM o generar el PDF sin mapa.');
+    } finally {
+      setIsRetryingPdf(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col font-sans">
-      <Header report={report} isLoading={isLoading} visitCount={visitCount} />
+      <Header
+        report={report}
+        isLoading={isLoading}
+        visitCount={visitCount}
+        activeBasemap={activeBasemap}
+        getMapViewport={getMapViewport}
+        selectedLocality={selectedLocality}
+        onPdfExportError={setPdfExportError}
+      />
 
       <main className="max-w-7xl w-full mx-auto p-4 sm:p-6 flex-1">
+        {/* Aviso de compatibilidad en exportación PDF con alternativas compatibles */}
+        {pdfExportError && (
+          <div className="mb-4 p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start space-x-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>{pdfExportError.message}</span>
+            </div>
+            <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+              {pdfExportError.alternatives.map((altId) => {
+                const def = getBasemapDefinition(altId);
+                return (
+                  <button
+                    key={altId}
+                    type="button"
+                    disabled={isRetryingPdf}
+                    onClick={() => void handleRetryPdfWithAlternative(altId)}
+                    className="px-2.5 py-1 rounded-md bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 font-semibold text-[11px] transition"
+                  >
+                    PDF con {def.label}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                disabled={isRetryingPdf}
+                onClick={() => void handleRetryPdfWithAlternative(null)}
+                className="px-2.5 py-1 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-900 font-medium text-[11px] transition"
+              >
+                PDF sin mapa
+              </button>
+              <button
+                type="button"
+                onClick={() => setPdfExportError(null)}
+                className="text-amber-700 hover:text-amber-950 font-bold px-1.5"
+                aria-label="Cerrar aviso"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Notificación de Error si ocurre */}
         {errorMessage && (
           <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center justify-between">
@@ -446,62 +511,122 @@ export default function App() {
           onError={(msg) => setErrorMessage(msg)}
         />
 
-        {/* Mapa Interactivo con Google Maps */}
+        {/* Mapa Interactivo con Cartografía Abierta y Capas de Relieve 2D/3D */}
         <MapSection
-          apiKey={GOOGLE_MAPS_API_KEY}
           center={coordinates}
           onCoordinatesChange={handleCoordinatesChange}
           selectedLocality={selectedLocality}
           terrestrialRoute={terrestrialRoute}
           report={report}
-          onMapLoaded={(map) => {
-            mapInstanceRef.current = map;
+          mapType={activeBasemap}
+          onMapTypeChange={setActiveBasemap}
+          viewportRef={viewportRef}
+          onViewportChange={setMapViewport}
+          reliefProps={{
+            isReliefModuleActive: activeModule === 'relief',
+            sourceType: relief.sourceType,
+            localDem: relief.localDem,
+            layerConfig: relief.layerConfig,
+            viewMode: relief.viewMode,
+            onViewModeChange: relief.setViewMode,
+            terrain3DConfig: relief.terrain3DConfig,
+            onTerrain3DConfigChange: relief.handleTerrain3DConfigChange,
+            activeTool: relief.activeTool,
+            surfaceSelection: relief.surfaceSelection,
+            profileVertices: relief.profileVertices,
+            draftVertices: relief.draftVertices,
+            profileHoverCoord: relief.profileHoverCoord,
+            fitBoundsTarget: relief.fitBoundsTarget,
+            onReliefMapClick: relief.handleReliefMapClick,
+            onReliefMapDoubleClick: relief.handleFinishDrawing,
+            onFinishDrawing: relief.handleFinishDrawing,
+            onUndoDraftVertex: relief.handleUndoDraftVertex,
+            onCancelDrawing: relief.handleCancelDrawing,
           }}
         />
 
+        {/* Barra de navegación modular extensible (Territorial, Climatología, Relieve y futuros módulos) */}
+        <ModuleNavBar
+          activeModule={activeModule}
+          onSelectModule={setActiveModule}
+          report={report}
+          isLoading={isLoading}
+        />
+
         {/* Estado de Carga Global */}
-        {isLoading && (
+        {isLoading && activeModule !== 'relief' && (
           <div className="mb-4 flex items-center justify-center space-x-2 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-medium animate-pulse">
             <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
             <span>Calculando coordenadas UTM, altitud msnm, clima según Enriqueta García y rumbos...</span>
           </div>
         )}
 
-        {/* Cuadrícula de Análisis Territorial */}
-        {report && (
-          <div className="space-y-4">
-            {/* 1. Panel de Sistemas de Coordenadas (DD, DMS, UTM) */}
-            <CoordinatesPanel
-              coordinates={report.coordinates}
-              dms={report.dms}
-              utm={report.utm}
-            />
+        {/* Renderizado del módulo temático seleccionado */}
+        {report && activeModule === 'territorial' && (
+          <TerritorialModule
+            report={report}
+            selectedLocality={selectedLocality}
+            onSelectLocality={(loc) => setSelectedLocality(loc)}
+            terrestrialRoute={terrestrialRoute}
+            onCalculateRoute={handleCalculateRoute}
+            onClearRoute={handleClearRoute}
+            isLoadingRoute={isLoadingRoute}
+            isLoading={isLoading}
+            onOpenModule={setActiveModule}
+          />
+        )}
 
-            {/* 2. Fila con Altitud y Datos Climáticos (Enriqueta García + Climograma) */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              <div className="lg:col-span-1">
-                <ElevationPanel elevation={report.elevation} />
-              </div>
-              <div className="lg:col-span-2">
-                <ClimatePanel
-                  climate={report.climate}
-                  localityName={report.localityName || report.administrativeArea}
-                />
-              </div>
-            </div>
+        {report && activeModule === 'climate' && (
+          <ClimateModule
+            report={report}
+            onOpenModule={setActiveModule}
+          />
+        )}
 
-            {/* 3. Panel de Localidades Cercanas con Distancia, Rumbo y Ruta Terrestre */}
-            <NearbyLocalitiesPanel
-              localities={report.nearbyLocalities}
-              selectedLocalityId={selectedLocality?.id || null}
-              onSelectLocality={(loc) => setSelectedLocality(loc)}
-              terrestrialRoute={terrestrialRoute}
-              onCalculateRoute={handleCalculateRoute}
-              onClearRoute={handleClearRoute}
-              isLoadingRoute={isLoadingRoute}
-              isLoading={isLoading}
-            />
-          </div>
+        {activeModule === 'relief' && (
+          <ReliefModule
+            coordinates={coordinates}
+            viewport={mapViewport}
+            sourceType={relief.sourceType}
+            onSourceTypeChange={relief.setSourceType}
+            sourceMetadata={relief.sourceMetadata}
+            localDem={relief.localDem}
+            isLoadingGeoTiff={relief.isLoadingGeoTiff}
+            geoTiffProgress={relief.geoTiffProgress}
+            geoTiffError={relief.geoTiffError}
+            onUploadGeoTiff={relief.handleUploadGeoTiff}
+            onLoadCogUrl={relief.handleLoadCogUrl}
+            onFitToLocalDem={relief.handleFitToLocalDem}
+            layerConfig={relief.layerConfig}
+            onLayerConfigChange={relief.handleLayerConfigChange}
+            onSelectLayer={relief.handleSelectLayer}
+            viewMode={relief.viewMode}
+            onViewModeChange={relief.setViewMode}
+            terrain3DConfig={relief.terrain3DConfig}
+            onTerrain3DConfigChange={relief.handleTerrain3DConfigChange}
+            activeTool={relief.activeTool}
+            onActiveToolChange={relief.handleActiveToolChange}
+            circleRadiusM={relief.circleRadiusM}
+            onCircleRadiusChange={relief.setCircleRadiusM}
+            onApplyCircleAtCenter={relief.handleApplyCircleAtCenter}
+            onImportVectorFile={relief.handleImportVectorFile}
+            vectorImportError={relief.vectorImportError}
+            pointResult={relief.pointResult}
+            onRefreshPoint={() => void relief.refreshPointQuery()}
+            surfaceSelection={relief.surfaceSelection}
+            surfaceResult={relief.surfaceResult}
+            isAnalyzingSurface={relief.isAnalyzingSurface}
+            surfaceProgress={relief.surfaceProgress}
+            onCancelSurface={relief.cancelSurfaceAnalysis}
+            onClearSurface={relief.clearSurfaceAnalysis}
+            profileVertices={relief.profileVertices}
+            profileResult={relief.profileResult}
+            isComputingProfile={relief.isComputingProfile}
+            profileProgress={relief.profileProgress}
+            onCancelProfile={relief.cancelProfileAnalysis}
+            onClearProfile={relief.clearProfileAnalysis}
+            onHoverProfileSample={relief.handleHoverProfileSample}
+          />
         )}
       </main>
 
@@ -519,7 +644,7 @@ export default function App() {
           <div className="flex flex-col sm:flex-row items-center gap-2.5">
             <VisitCounterBadge count={visitCount} variant="footer" />
             <span className="text-slate-500 text-[11px]">
-              Google Maps Platform • ERA5-Land Reanalysis • Open Geospatial Data
+              OpenFreeMap / OpenStreetMap / OpenTopoMap / Sentinel-2 EOX • ERA5-Land &amp; NASA POWER • Datos Geoespaciales Abiertos
             </span>
           </div>
         </div>

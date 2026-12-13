@@ -1,5 +1,6 @@
 import {
   ClimateData,
+  ClimateSourceMetadata,
   DoubleVerificationData,
   ElevationData,
   MonthlyClimate,
@@ -12,43 +13,9 @@ import { MEXICAN_CLIMATE_STATIONS, MexicanClimateStation } from '../data/mexicoS
 
 /**
  * Obtiene la elevación en metros sobre el nivel del mar (m.s.n.m.)
- * Utiliza Google Maps ElevationService con respaldo de Open-Meteo SRTM/Copernicus
+ * mediante el modelo digital de elevación abierto Open-Meteo (SRTM / Copernicus).
  */
 export async function getElevation(lat: number, lng: number): Promise<ElevationData> {
-  // 1. Intentar con Google Maps ElevationService si está disponible en window.google
-  if (typeof window !== 'undefined' && (window as any).google?.maps?.ElevationService) {
-    try {
-      const elevator = new (window as any).google.maps.ElevationService();
-      const result = await new Promise<{ elevation: number; resolution: number }>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Google Elevation timeout')), 4000);
-        elevator.getElevationForLocations(
-          { locations: [{ lat, lng }] },
-          (results: any[], status: string) => {
-            clearTimeout(timer);
-            if (status === 'OK' && results && results.length > 0) {
-              resolve({
-                elevation: results[0].elevation,
-                resolution: results[0].resolution ?? 90,
-              });
-            } else {
-              reject(new Error(`Elevation status: ${status}`));
-            }
-          }
-        );
-      });
-
-      return {
-        elevationMeters: Math.round(result.elevation * 10) / 10,
-        resolutionMeters: Math.round(result.resolution * 10) / 10,
-        source: 'google',
-        status: 'success',
-      };
-    } catch (err) {
-      console.warn('Google Elevation fallback activado:', err);
-    }
-  }
-
-  // 2. Respaldo directo de alta precisión con modelo digital de elevación Open-Meteo
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
@@ -59,7 +26,7 @@ export async function getElevation(lat: number, lng: number): Promise<ElevationD
     clearTimeout(timeout);
     if (!res.ok) throw new Error('Fallo en API de elevación');
     const data = await res.json();
-    if (data.elevation && data.elevation.length > 0) {
+    if (data.elevation && data.elevation.length > 0 && Number.isFinite(data.elevation[0])) {
       return {
         elevationMeters: Math.round(data.elevation[0] * 10) / 10,
         resolutionMeters: 90,
@@ -85,183 +52,420 @@ const MONTH_NAMES = [
   'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic',
 ];
 
-const DAYS_IN_MONTH = [31, 28.25, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+// Días promedio por mes en el periodo normal OMM 1991-2020 (incluye 8 años bisiestos -> 28.267 días en febrero)
+const DAYS_IN_MONTH = [31, 28.267, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const TOTAL_YEAR_DAYS = DAYS_IN_MONTH.reduce((acc, d) => acc + d, 0);
 
-/**
- * Consulta la API de Climatología de NASA POWER (Normales 2001-2020 a 20 años de MERRA-2/POWER).
- * Proporciona valores precalculados sin sesgo de año único.
- */
-async function fetchNasaPowerClimatology(
-  lat: number,
-  lng: number
-): Promise<{
+interface RawClimateNormalResult {
   monthly: MonthlyClimate[];
   annualMean: number;
   annualMax: number;
   annualMin: number;
   annualPrecip: number;
-  avgHumidity: number;
-  sourcePeriod: string;
-} | null> {
-  try {
-    const url = `https://power.larc.nasa.gov/api/temporal/climatology/point?parameters=T2M,T2M_MAX,T2M_MIN,PRECTOTCORR,RH2M&community=AG&longitude=${lng.toFixed(4)}&latitude=${lat.toFixed(4)}&format=JSON`;
+  avgHumidity: number | null;
+  sourceMetadata: ClimateSourceMetadata;
+}
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 7000);
+const CLIMATE_CACHE_PREFIX = 'v2_wmo9120_climate_';
+const memoryClimateCache = new Map<string, RawClimateNormalResult>();
+let openMeteoCooldownUntil = 0;
+
+function getCacheKey(lat: number, lng: number): string {
+  // Celdas de ~0.02° (~2.2 km) para evitar consultas duplicadas conservando resolución local
+  return `${CLIMATE_CACHE_PREFIX}${lat.toFixed(2)}_${lng.toFixed(2)}`;
+}
+
+function readCachedNormal(lat: number, lng: number): RawClimateNormalResult | null {
+  const key = getCacheKey(lat, lng);
+  const mem = memoryClimateCache.get(key);
+  if (mem) return mem;
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as RawClimateNormalResult;
+    if (validateClimateNormals(parsed)) {
+      memoryClimateCache.set(key, parsed);
+      return parsed;
+    }
+  } catch {
+    // Ignorar errores de almacenamiento en navegadores restringidos
+  }
+  return null;
+}
+
+function writeCachedNormal(lat: number, lng: number, value: RawClimateNormalResult): void {
+  const key = getCacheKey(lat, lng);
+  memoryClimateCache.set(key, value);
+  try {
+    sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignorar si la cuota de sessionStorage se llena
+  }
+}
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+/**
+ * Valida la integridad física y matemática de las 12 normales mensuales antes de emitir resultados.
+ */
+function validateClimateNormals(result: RawClimateNormalResult | null): result is RawClimateNormalResult {
+  if (!result || !Array.isArray(result.monthly) || result.monthly.length !== 12) return false;
+
+  for (const m of result.monthly) {
+    if (
+      !Number.isFinite(m.tempAvg) ||
+      !Number.isFinite(m.tempMax) ||
+      !Number.isFinite(m.tempMin) ||
+      !Number.isFinite(m.precipitationMm)
+    ) {
+      return false;
+    }
+    if (m.tempMin < -90 || m.tempMax > 65 || m.tempMin > m.tempAvg + 0.2 || m.tempAvg > m.tempMax + 0.2) {
+      return false;
+    }
+    if (m.precipitationMm < 0 || m.precipitationMm > 4000) {
+      return false;
+    }
+  }
+
+  if (
+    !Number.isFinite(result.annualMean) ||
+    !Number.isFinite(result.annualMax) ||
+    !Number.isFinite(result.annualMin) ||
+    !Number.isFinite(result.annualPrecip) ||
+    result.annualPrecip < 0
+  ) {
+    return false;
+  }
+
+  if (result.avgHumidity !== null && (!Number.isFinite(result.avgHumidity) || result.avgHumidity < 0 || result.avgHumidity > 100)) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * FUENTE PRIMARIA: Normales Climatológicas Oficiales OMM 1991–2020 (30 años)
+ * obtenidas del reanálisis ECMWF ERA5-Land / ERA5-Seamless vía Open-Meteo Historical Archive.
+ * - Resolución nativa ~9 km (0.1°) con ajuste altimétrico DEM Copernicus (90 m)
+ * - Promedios reales de temperatura máxima diaria, media diaria, mínima diaria, precipitación y humedad relativa
+ */
+async function fetchOpenMeteoWmoNormal(
+  lat: number,
+  lng: number
+): Promise<RawClimateNormalResult | null> {
+  if (Date.now() < openMeteoCooldownUntil) {
+    return null;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 14000);
+
+  try {
+    const url =
+      `https://archive-api.open-meteo.com/v1/archive` +
+      `?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}` +
+      `&start_date=1991-01-01&end_date=2020-12-31` +
+      `&daily=temperature_2m_mean,temperature_2m_max,temperature_2m_min,precipitation_sum,relative_humidity_2m_mean` +
+      `&timezone=auto`;
 
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timeout);
 
-    if (!res.ok) throw new Error(`NASA POWER error HTTP ${res.status}`);
-
-    const data = await res.json();
-    const param = data.properties?.parameter;
-    if (!param || !param.T2M || !param.PRECTOTCORR) {
-      throw new Error('Estructura de parámetros NASA POWER incompleta');
+    if (res.status === 429) {
+      // Pausar reintentos a Open-Meteo durante 65 s si se alcanza el límite por minuto
+      openMeteoCooldownUntil = Date.now() + 65_000;
+      console.warn('Open-Meteo Archive alcanzó el límite por minuto (HTTP 429); cambiando a respaldo NASA POWER 1991-2020.');
+      return null;
     }
 
-    const monthsKeys = [
-      'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN',
-      'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC',
-    ];
+    if (!res.ok) throw new Error(`Open-Meteo Archive HTTP ${res.status}`);
+    const data = await res.json();
 
-    const monthly: MonthlyClimate[] = monthsKeys.map((k, i) => {
-      const precipDailyRate = param.PRECTOTCORR[k] ?? 0;
-      const precipMm = Math.max(0, precipDailyRate * DAYS_IN_MONTH[i]);
-      const tempAvg = param.T2M[k] ?? 0;
-      const tempMax = param.T2M_MAX ? param.T2M_MAX[k] ?? tempAvg : tempAvg;
-      const tempMin = param.T2M_MIN ? param.T2M_MIN[k] ?? tempAvg : tempAvg;
+    if (data.error || !data.daily || !Array.isArray(data.daily.time)) {
+      throw new Error(data.reason || 'Estructura inválida en Open-Meteo Archive');
+    }
+
+    const times: string[] = data.daily.time;
+    const means: Array<number | null> = data.daily.temperature_2m_mean ?? [];
+    const maxs: Array<number | null> = data.daily.temperature_2m_max ?? [];
+    const mins: Array<number | null> = data.daily.temperature_2m_min ?? [];
+    const precips: Array<number | null> = data.daily.precipitation_sum ?? [];
+    const humidities: Array<number | null> = data.daily.relative_humidity_2m_mean ?? [];
+
+    const acc = Array.from({ length: 12 }, () => ({
+      tCount: 0,
+      meanSum: 0,
+      maxSum: 0,
+      minSum: 0,
+      pCount: 0,
+      precipSum: 0,
+      rhCount: 0,
+      rhSum: 0,
+      validYears: new Set<string>(),
+    }));
+
+    for (let i = 0; i < times.length; i++) {
+      const dateStr = times[i];
+      if (!dateStr || dateStr.length < 7) continue;
+      const yearStr = dateStr.slice(0, 4);
+      const monthIdx = parseInt(dateStr.slice(5, 7), 10) - 1;
+      if (monthIdx < 0 || monthIdx > 11) continue;
+
+      const tAvg = means[i];
+      const tMax = maxs[i];
+      const tMin = mins[i];
+      const pVal = precips[i];
+      const rhVal = humidities[i];
+
+      if (
+        typeof tAvg === 'number' && Number.isFinite(tAvg) &&
+        typeof tMax === 'number' && Number.isFinite(tMax) &&
+        typeof tMin === 'number' && Number.isFinite(tMin)
+      ) {
+        acc[monthIdx].meanSum += tAvg;
+        acc[monthIdx].maxSum += tMax;
+        acc[monthIdx].minSum += tMin;
+        acc[monthIdx].tCount += 1;
+        acc[monthIdx].validYears.add(yearStr);
+      }
+
+      if (typeof pVal === 'number' && Number.isFinite(pVal) && pVal >= 0) {
+        acc[monthIdx].precipSum += pVal;
+        acc[monthIdx].pCount += 1;
+      }
+
+      if (typeof rhVal === 'number' && Number.isFinite(rhVal) && rhVal >= 0 && rhVal <= 100) {
+        acc[monthIdx].rhSum += rhVal;
+        acc[monthIdx].rhCount += 1;
+      }
+    }
+
+    // Exigir cobertura mínima de 25 años válidos por mes para garantizar una normal OMM íntegra
+    for (let m = 0; m < 12; m++) {
+      if (acc[m].tCount < 600 || acc[m].pCount < 600 || acc[m].validYears.size < 25) {
+        throw new Error(`Cobertura insuficiente en mes ${m + 1} (${acc[m].validYears.size} años válidos)`);
+      }
+    }
+
+    let weightedMeanSum = 0;
+    let weightedMaxSum = 0;
+    let weightedMinSum = 0;
+    let weightedRhSum = 0;
+    let weightedRhDays = 0;
+    let unroundedAnnualPrecip = 0;
+
+    const monthly: MonthlyClimate[] = acc.map((m, idx) => {
+      const days = DAYS_IN_MONTH[idx];
+      const rawAvg = m.meanSum / m.tCount;
+      const rawMax = Math.max(rawAvg, m.maxSum / m.tCount);
+      const rawMin = Math.min(rawAvg, m.minSum / m.tCount);
+      // Escala exacta por tasa diaria media válida × días promedio del mes
+      const rawPrecip = Math.max(0, (m.precipSum / m.pCount) * days);
+
+      weightedMeanSum += rawAvg * days;
+      weightedMaxSum += rawMax * days;
+      weightedMinSum += rawMin * days;
+      unroundedAnnualPrecip += rawPrecip;
+
+      if (m.rhCount >= 300) {
+        weightedRhSum += (m.rhSum / m.rhCount) * days;
+        weightedRhDays += days;
+      }
 
       return {
-        month: MONTH_NAMES[i],
-        tempAvg: Math.round(tempAvg * 10) / 10,
-        tempMax: Math.round(tempMax * 10) / 10,
-        tempMin: Math.round(tempMin * 10) / 10,
-        precipitationMm: Math.round(precipMm * 10) / 10,
+        month: MONTH_NAMES[idx],
+        tempAvg: round1(rawAvg),
+        tempMax: round1(rawMax),
+        tempMin: round1(rawMin),
+        precipitationMm: round1(rawPrecip),
       };
     });
 
-    const annualPrecip = monthly.reduce((acc, m) => acc + m.precipitationMm, 0);
-    const annualMean = monthly.reduce((acc, m) => acc + m.tempAvg, 0) / 12;
-    const annualMax = Math.max(...monthly.map((m) => m.tempMax));
-    const annualMin = Math.min(...monthly.map((m) => m.tempMin));
+    const avgHumidity = weightedRhDays > 0 ? Math.round(weightedRhSum / weightedRhDays) : null;
+    const gridElevationMeters =
+      typeof data.elevation === 'number' && Number.isFinite(data.elevation)
+        ? Math.round(data.elevation)
+        : null;
 
-    let avgHumidity = 65;
-    if (param.RH2M && param.RH2M.ANN !== undefined && param.RH2M.ANN > 0) {
-      avgHumidity = Math.round(param.RH2M.ANN);
-    }
+    const minYears = Math.min(...acc.map((m) => m.validYears.size));
 
-    const sourcePeriod =
-      data.header?.range ||
-      'Normales Climatológicas Multi-anuales (2001-2020) NASA POWER / MERRA-2';
-
-    return {
+    const result: RawClimateNormalResult = {
       monthly,
-      annualMean: Math.round(annualMean * 10) / 10,
-      annualMax: Math.round(annualMax * 10) / 10,
-      annualMin: Math.round(annualMin * 10) / 10,
-      annualPrecip: Math.round(annualPrecip * 10) / 10,
+      annualMean: round1(weightedMeanSum / TOTAL_YEAR_DAYS),
+      annualMax: round1(weightedMaxSum / TOTAL_YEAR_DAYS),
+      annualMin: round1(weightedMinSum / TOTAL_YEAR_DAYS),
+      annualPrecip: round1(unroundedAnnualPrecip),
       avgHumidity,
-      sourcePeriod,
+      sourceMetadata: {
+        providerName: 'Copernicus ERA5-Land / ERA5-Seamless (Open-Meteo)',
+        dataset: 'ECMWF ERA5-Land + ajuste altimétrico Copernicus DEM 90 m',
+        period: 'Normal OMM 1991–2020 (30 años)',
+        yearsCount: minYears,
+        spatialResolution: '~9 km (0.1°) con ajuste topográfico',
+        gridElevationMeters,
+        tempRangeMethod: 'direct_daily_mean',
+        humidityAvailable: avgHumidity !== null,
+        isFallback: false,
+      },
     };
+
+    return validateClimateNormals(result) ? result : null;
   } catch (err) {
-    console.warn('NASA POWER Climatology no disponible, intentando respaldo multi-anual Open-Meteo:', err);
+    clearTimeout(timeout);
+    console.warn('Open-Meteo ERA5-Land (1991–2020) no disponible, intentando respaldo NASA POWER:', err);
     return null;
   }
 }
 
 /**
- * Respaldo secundario: Consulta reanálisis multianual de Open-Meteo Archive
- * agrupando 5 años consolidados para evitar anomalías interanuales.
+ * FUENTE DE RESPALDO: Normales Climatológicas Oficiales OMM 1991–2020 (30 años)
+ * obtenidas de la serie mensual histórica NASA POWER / MERRA-2 (`temporal/monthly/point`).
+ *
+ * Nota metodológica crítica de integridad:
+ * - En los endpoints mensual y climatológico de NASA POWER, `T2M_MAX` y `T2M_MIN` representan
+ *   extremos absolutos del mes/periodo (no la media diaria de máximas/mínimas).
+ * - Por rigor científico, se emplea `T2M` (temperatura media mensual) junto con `T2M_RANGE`
+ *   (amplitud térmica diurna media mensual) para obtener T. Máx/Mín medias diarias simétricas
+ *   (`T2M ± T2M_RANGE / 2`), rechazando estrictamente los valores de relleno `-999`.
  */
-async function fetchOpenMeteoMultiYear(
+async function fetchNasaPowerWmoNormal(
   lat: number,
   lng: number
-): Promise<{
-  monthly: MonthlyClimate[];
-  annualMean: number;
-  annualMax: number;
-  annualMin: number;
-  annualPrecip: number;
-  avgHumidity: number;
-  sourcePeriod: string;
-} | null> {
-  try {
-    // 5 años consolidados (2020 a 2024) para promedio climatológico representativo
-    const url = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&start_date=2020-01-01&end_date=2024-12-31&daily=temperature_2m_mean,temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=auto`;
+): Promise<RawClimateNormalResult | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 9000);
+  try {
+    const url =
+      `https://power.larc.nasa.gov/api/temporal/monthly/point` +
+      `?parameters=T2M,T2M_RANGE,PRECTOTCORR,RH2M` +
+      `&community=AG&longitude=${lng.toFixed(4)}&latitude=${lat.toFixed(4)}` +
+      `&start=1991&end=2020&format=JSON`;
 
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timeout);
 
-    if (!res.ok) throw new Error(`HTTP error ${res.status}`);
+    if (!res.ok) throw new Error(`NASA POWER HTTP ${res.status}`);
+
     const data = await res.json();
-
-    if (!data.daily || !data.daily.time) {
-      throw new Error('Estructura de datos inválida en Open-Meteo');
+    const param = data.properties?.parameter;
+    if (!param || !param.T2M || !param.T2M_RANGE || !param.PRECTOTCORR) {
+      throw new Error('Estructura de parámetros NASA POWER incompleta');
     }
 
-    const times: string[] = data.daily.time;
-    const means: number[] = data.daily.temperature_2m_mean;
-    const maxs: number[] = data.daily.temperature_2m_max;
-    const mins: number[] = data.daily.temperature_2m_min;
-    const precips: number[] = data.daily.precipitation_sum;
+    const isValidNasaValue = (v: unknown): v is number =>
+      typeof v === 'number' && Number.isFinite(v) && v > -900;
 
-    const monthlyAccum = Array.from({ length: 12 }, () => ({
-      count: 0,
-      meanSum: 0,
-      maxSum: 0,
-      minSum: 0,
-      precipSum: 0,
-    }));
+    let weightedMeanSum = 0;
+    let weightedMaxSum = 0;
+    let weightedMinSum = 0;
+    let weightedRhSum = 0;
+    let weightedRhDays = 0;
+    let unroundedAnnualPrecip = 0;
+    let minValidYears = 30;
 
-    for (let i = 0; i < times.length; i++) {
-      const monthIdx = parseInt(times[i].split('-')[1], 10) - 1;
-      if (means[i] !== null && !isNaN(means[i])) {
-        monthlyAccum[monthIdx].count++;
-        monthlyAccum[monthIdx].meanSum += means[i];
-        monthlyAccum[monthIdx].maxSum += maxs[i] ?? means[i];
-        monthlyAccum[monthIdx].minSum += mins[i] ?? means[i];
-        monthlyAccum[monthIdx].precipSum += precips[i] ?? 0;
+    const monthly: MonthlyClimate[] = [];
+
+    for (let mIdx = 0; mIdx < 12; mIdx++) {
+      const mm = String(mIdx + 1).padStart(2, '0');
+      const days = DAYS_IN_MONTH[mIdx];
+
+      let tSum = 0;
+      let rSum = 0;
+      let tCount = 0;
+      let pSum = 0;
+      let pCount = 0;
+      let rhSum = 0;
+      let rhCount = 0;
+
+      for (let year = 1991; year <= 2020; year++) {
+        const key = `${year}${mm}`;
+        const tVal = param.T2M[key];
+        const rangeVal = param.T2M_RANGE[key];
+        const pVal = param.PRECTOTCORR[key];
+        const rhVal = param.RH2M ? param.RH2M[key] : undefined;
+
+        if (isValidNasaValue(tVal) && isValidNasaValue(rangeVal) && rangeVal >= 0) {
+          tSum += tVal;
+          rSum += rangeVal;
+          tCount += 1;
+        }
+        if (isValidNasaValue(pVal) && pVal >= 0) {
+          pSum += pVal * days;
+          pCount += 1;
+        }
+        if (isValidNasaValue(rhVal) && rhVal >= 0 && rhVal <= 100) {
+          rhSum += rhVal;
+          rhCount += 1;
+        }
       }
+
+      if (tCount < 20 || pCount < 20) {
+        throw new Error(`NASA POWER con años insuficientes en el mes ${mm} (T=${tCount}, P=${pCount})`);
+      }
+
+      minValidYears = Math.min(minValidYears, tCount, pCount);
+
+      const rawAvg = tSum / tCount;
+      const rawHalfRange = (rSum / tCount) / 2;
+      const rawMax = rawAvg + rawHalfRange;
+      const rawMin = rawAvg - rawHalfRange;
+      const rawPrecip = Math.max(0, pSum / pCount);
+
+      weightedMeanSum += rawAvg * days;
+      weightedMaxSum += rawMax * days;
+      weightedMinSum += rawMin * days;
+      unroundedAnnualPrecip += rawPrecip;
+
+      if (rhCount >= 20) {
+        weightedRhSum += (rhSum / rhCount) * days;
+        weightedRhDays += days;
+      }
+
+      monthly.push({
+        month: MONTH_NAMES[mIdx],
+        tempAvg: round1(rawAvg),
+        tempMax: round1(rawMax),
+        tempMin: round1(rawMin),
+        precipitationMm: round1(rawPrecip),
+      });
     }
 
-    // Dividir precipitación acumulada entre la cantidad de años (5 años)
-    const yearsCount = 5;
-    const monthly: MonthlyClimate[] = monthlyAccum.map((acc, idx) => {
-      const count = acc.count || 1;
-      return {
-        month: MONTH_NAMES[idx],
-        tempAvg: Math.round((acc.meanSum / count) * 10) / 10,
-        tempMax: Math.round((acc.maxSum / count) * 10) / 10,
-        tempMin: Math.round((acc.minSum / count) * 10) / 10,
-        precipitationMm: Math.round((acc.precipSum / yearsCount) * 10) / 10,
-      };
-    });
+    const avgHumidity = weightedRhDays > 0 ? Math.round(weightedRhSum / weightedRhDays) : null;
+    const coords = data.geometry?.coordinates;
+    const gridElevationMeters =
+      Array.isArray(coords) && typeof coords[2] === 'number' && Number.isFinite(coords[2])
+        ? Math.round(coords[2])
+        : null;
 
-    const annualPrecip = monthly.reduce((acc, m) => acc + m.precipitationMm, 0);
-    const annualMean = monthly.reduce((acc, m) => acc + m.tempAvg, 0) / 12;
-    const annualMax = Math.max(...monthly.map((m) => m.tempMax));
-    const annualMin = Math.min(...monthly.map((m) => m.tempMin));
-
-    const avgHumidity = Math.min(
-      95,
-      Math.max(30, Math.round(45 + (annualPrecip / 1800) * 45 - (annualMean > 25 ? 5 : 0)))
-    );
-
-    return {
+    const result: RawClimateNormalResult = {
       monthly,
-      annualMean: Math.round(annualMean * 10) / 10,
-      annualMax: Math.round(annualMax * 10) / 10,
-      annualMin: Math.round(annualMin * 10) / 10,
-      annualPrecip: Math.round(annualPrecip * 10) / 10,
+      annualMean: round1(weightedMeanSum / TOTAL_YEAR_DAYS),
+      annualMax: round1(weightedMaxSum / TOTAL_YEAR_DAYS),
+      annualMin: round1(weightedMinSum / TOTAL_YEAR_DAYS),
+      annualPrecip: round1(unroundedAnnualPrecip),
       avgHumidity,
-      sourcePeriod: 'Reanálisis Multi-anual 2020-2024 ERA5-Land (Copernicus / Open-Meteo)',
+      sourceMetadata: {
+        providerName: 'NASA POWER / MERRA-2 (Respaldo Mensual)',
+        dataset: 'MERRA-2 Reanalysis (serie mensual 1991–2020)',
+        period: 'Normal OMM 1991–2020 (30 años)',
+        yearsCount: minValidYears,
+        spatialResolution: '~55 km (0.5° × 0.625°)',
+        gridElevationMeters,
+        tempRangeMethod: 'diurnal_range_derived',
+        humidityAvailable: avgHumidity !== null,
+        isFallback: true,
+      },
     };
+
+    return validateClimateNormals(result) ? result : null;
   } catch (err) {
-    console.error('Fallo en respaldo Open-Meteo:', err);
+    clearTimeout(timeout);
+    console.error('Fallo en respaldo NASA POWER (1991–2020):', err);
     return null;
   }
 }
@@ -275,7 +479,6 @@ function findNearestMexicanStation(
   lng: number,
   elevationMeters?: number | null
 ): StationVerification | null {
-  // Delimitación geográfica amplia de la República Mexicana y mares patrimoniales
   const inMexicoBox = lat >= 14.0 && lat <= 33.2 && lng >= -118.8 && lng <= -86.0;
   if (!inMexicoBox) {
     return null;
@@ -325,15 +528,15 @@ function findNearestMexicanStation(
 }
 
 /**
- * Ejecuta el análisis cruzado de doble verificación comparando la celda de reanálisis satelital
- * de 20 años con los registros históricos certificados de la estación SMN / CONABIO más cercana.
+ * Ejecuta el análisis cruzado de doble verificación comparando la normal OMM (1991–2020)
+ * de la fuente activa con los registros históricos de la estación SMN / CONABIO más cercana.
  */
 function performDoubleVerification(
   primaryGarcia: ReturnType<typeof classifyEnriquetaGarcia>,
   annualMeanTemp: number,
   annualPrecip: number,
   ptQuotient: number,
-  primarySourcePeriod: string,
+  sourceMetadata: ClimateSourceMetadata,
   station: StationVerification | null,
   lat: number,
   lng: number,
@@ -342,35 +545,36 @@ function performDoubleVerification(
   const isMexicoTerritory = lat >= 14.0 && lat <= 33.2 && lng >= -118.8 && lng <= -86.0;
 
   const zeroInventionDisclaimer =
-    'Protocolo de integridad de datos: Esta aplicación no genera datos climáticos sintéticos ni inventados. Todos los valores provienen estrictamente de reanálisis satelitales multi-decadales (NASA POWER / MERRA-2) y de los catálogos oficiales de normales climatológicas del Servicio Meteorológico Nacional (SMN) y CONABIO.';
+    `Protocolo de integridad científica: Todos los valores del climograma y de las normales mensuales se calculan directamente a partir de observaciones y reanálisis validados de 30 años (${sourceMetadata.providerName}, ${sourceMetadata.period}, resolución ${sourceMetadata.spatialResolution}), sin interpolaciones inventadas ni variables sintéticas, y se contrastan con el catálogo de estaciones del SMN / CONABIO.`;
+
+  const primarySourcePayload = {
+    name: sourceMetadata.providerName,
+    period: sourceMetadata.period,
+    spatialResolution: sourceMetadata.spatialResolution,
+    gridElevationMeters: sourceMetadata.gridElevationMeters,
+    annualMeanTemp,
+    annualPrecipitation: annualPrecip,
+    ptQuotient,
+    formula: primaryGarcia.formula,
+    climateName: primaryGarcia.climateName,
+  };
 
   if (!isMexicoTerritory || !station) {
     return {
       status: 'international',
-      verdictTitle: 'Verificación Global por Reanálisis Satelital Multi-anual',
-      verdictDescription:
-        'Punto fuera del territorio mexicano. Se emplean exclusivamente las normales climatológicas de 20 años de NASA POWER / MERRA-2.',
+      verdictTitle: 'Verificación Global por Normal OMM (1991–2020)',
+      verdictDescription: `Punto fuera del territorio mexicano. Se emplean exclusivamente las normales climatológicas de ${sourceMetadata.yearsCount} años de ${sourceMetadata.providerName} (${sourceMetadata.spatialResolution}).`,
       concordanceScore: 90,
       isMexicoTerritory,
-      primarySource: {
-        name: 'NASA POWER / MERRA-2 Climatology',
-        period: primarySourcePeriod,
-        annualMeanTemp,
-        annualPrecipitation: annualPrecip,
-        ptQuotient,
-        formula: primaryGarcia.formula,
-        climateName: primaryGarcia.climateName,
-      },
+      primarySource: primarySourcePayload,
       stationSource: null,
       zeroInventionDisclaimer,
     };
   }
 
-  // Comparación analítica entre Fuente 1 (Reanálisis del punto) y Fuente 2 (Estación SMN)
   const primaryFormula = primaryGarcia.formula.toLowerCase();
   const stationFormula = station.officialFormula.toLowerCase();
 
-  // 1. Extraer grupo térmico principal
   const getGroup = (f: string) => {
     if (f.startsWith('et') || f.startsWith('ef')) return 'E';
     if (f.startsWith('c(e)')) return 'C(E)';
@@ -385,65 +589,72 @@ function performDoubleVerification(
   const group1 = getGroup(primaryFormula);
   const group2 = getGroup(stationFormula);
 
-  let score = 30; // Base por proximidad geográfica
+  let score = 30;
   if (group1 === group2) {
     score += 40;
   } else if (
     (group1 === 'C' && group2 === '(A)C') ||
     (group1 === '(A)C' && group2 === 'C') ||
     (group1 === 'A' && group2 === '(A)C') ||
-    (group1 === 'C' && group2 === 'C(E)')
+    (group1 === '(A)C' && group2 === 'A') ||
+    (group1 === 'C' && group2 === 'C(E)') ||
+    (group1 === 'C(E)' && group2 === 'C') ||
+    (group1 === 'BS' && group2 === 'BW') ||
+    (group1 === 'BW' && group2 === 'BS')
   ) {
-    // Grupos térmicos vecinos justificados por gradiente altimétrico
     score += 25;
   }
 
-  // Comparación de régimen de lluvia (w, w0, w1, w2, m, f, s)
   const isW1 = (f: string) => f.includes('w1');
   const isW2 = (f: string) => f.includes('w2');
   const isW0 = (f: string) => f.includes('w0');
   const isDry = (f: string) => f.includes('bs') || f.includes('bw');
   const isMed = (f: string) => f.includes('s') && !f.includes('bs');
+  const isHumid = (f: string) => f.includes('(f)') || f.includes('(fm)') || f.includes('(m)') || f.startsWith('af') || f.startsWith('am');
 
   if (
     (isW1(primaryFormula) && isW1(stationFormula)) ||
     (isW2(primaryFormula) && isW2(stationFormula)) ||
     (isW0(primaryFormula) && isW0(stationFormula)) ||
     (isDry(primaryFormula) && isDry(stationFormula)) ||
-    (isMed(primaryFormula) && isMed(stationFormula))
+    (isMed(primaryFormula) && isMed(stationFormula)) ||
+    (isHumid(primaryFormula) && isHumid(stationFormula))
   ) {
     score += 20;
   } else {
     score += 10;
   }
 
-  // Concordancia de oscilación térmica y marcha ganges
   if (primaryGarcia.gangesRegime && station.officialFormula.includes('g')) {
     score += 10;
   }
 
   score = Math.min(100, Math.max(45, score));
 
-  // Dictamen técnico
   let status: DoubleVerificationData['status'] = 'full_concordance';
   let verdictTitle = '';
   let verdictDescription = '';
 
   const altDiff = station.altitudeDeltaMeters;
+  const gridAltDiff =
+    sourceMetadata.gridElevationMeters !== null && elevationMeters !== null && elevationMeters !== undefined
+      ? Math.abs(Math.round(elevationMeters - sourceMetadata.gridElevationMeters))
+      : 0;
 
   if (group1 === group2) {
     status = 'full_concordance';
     verdictTitle = 'Doble Verificación Conforme: Alta Concordancia';
-    verdictDescription = `Tanto la normal satelital de 20 años en la coordenada como la estación oficial de referencia ${station.stationName} (${station.state}, a ${station.distanceKm} km) certifican el mismo grupo climático [${primaryGarcia.mainGroup}] y régimen pluviométrico (${station.officialFormula}).`;
-  } else if (Math.abs(altDiff) > 180) {
+    verdictDescription = `Tanto la normal OMM 1991–2020 (${sourceMetadata.providerName}) como la estación oficial de referencia ${station.stationName} (${station.state}, a ${station.distanceKm} km) certifican el mismo grupo climático [${primaryGarcia.mainGroup}] y régimen pluviométrico (${station.officialFormula}).`;
+  } else if (Math.abs(altDiff) > 180 || gridAltDiff > 250) {
     status = 'topographic_variation';
-    const lapseDeg = Math.round((Math.abs(altDiff) * 0.0065) * 10) / 10;
+    const effectiveDiff = Math.max(Math.abs(altDiff), gridAltDiff);
+    const lapseDeg = Math.round(effectiveDiff * 0.0065 * 10) / 10;
     verdictTitle = 'Variación Microclimática Altimétrica Verificada';
-    verdictDescription = `Existe un desnivel de ${Math.abs(altDiff)} m entre el punto (${elevationMeters ?? 'cota'} msnm) y la estación ${station.stationName} (${station.stationElevationMeters} msnm). El gradiente térmico vertical estimado (~${lapseDeg}°C) justifica la transición térmica entre [${primaryGarcia.formula}] y [${station.officialFormula}], confirmando la veracidad física de la clasificación.`;
+    verdictDescription = `Existe un contraste topográfico de ${effectiveDiff} m entre el punto (${elevationMeters ?? 'cota'} msnm), la celda del reanálisis (${sourceMetadata.gridElevationMeters ?? 'N/D'} msnm) y la estación ${station.stationName} (${station.stationElevationMeters} msnm). El gradiente térmico vertical (~${lapseDeg} °C) explica físicamente la transición entre [${primaryGarcia.formula}] y [${station.officialFormula}].`;
   } else {
     status = 'microclimate_transition';
     verdictTitle = 'Zona de Transición Ecotonal / Microclima Local';
-    verdictDescription = `El sitio se ubica en una franja de transición hídrica o bioclimática próxima al umbral de [${primaryGarcia.formula}] con respecto a [${station.officialFormula}] de la estación ${station.stationName}. Ambos cálculos son consistentes dentro del margen de variabilidad espacial.`;
+    verdictDescription = `El sitio se ubica en una franja de transición hídrica o bioclimática próxima al umbral de [${primaryGarcia.formula}] respecto a [${station.officialFormula}] de la estación ${station.stationName} (a ${station.distanceKm} km).`;
   }
 
   return {
@@ -452,23 +663,15 @@ function performDoubleVerification(
     verdictDescription,
     concordanceScore: score,
     isMexicoTerritory,
-    primarySource: {
-      name: 'Normal Climatológica Satelital (NASA POWER / MERRA-2)',
-      period: primarySourcePeriod,
-      annualMeanTemp,
-      annualPrecipitation: annualPrecip,
-      ptQuotient,
-      formula: primaryGarcia.formula,
-      climateName: primaryGarcia.climateName,
-    },
+    primarySource: primarySourcePayload,
     stationSource: station,
     zeroInventionDisclaimer,
   };
 }
 
 /**
- * Obtiene datos climáticos promedio históricos y cálculo de normales climatológicas
- * con DOBLE VERIFICACIÓN estricta y sin invención de datos.
+ * Obtiene normales climatológicas OMM 1991–2020 (30 años) validadas con DOBLE VERIFICACIÓN
+ * y estricto protocolo de cero invención de datos.
  */
 export async function getClimateData(
   lat: number,
@@ -477,32 +680,39 @@ export async function getClimateData(
   localityName?: string
 ): Promise<ClimateData> {
   try {
-    // 1. Intentar primero con la API de Climatología Multi-anual de NASA POWER (Normales 2001-2020)
-    let climateResult = await fetchNasaPowerClimatology(lat, lng);
+    // 0. Verificar caché de sesión para la celda espacial (~2 km)
+    let climateResult = readCachedNormal(lat, lng);
 
-    // 2. Si NASA POWER no responde, acudir al archivo multi-anual de Open-Meteo ERA5-Land (5 años)
+    // 1. Fuente Primaria: Copernicus ERA5-Land / ERA5-Seamless 1991-2020 (~9 km + ajuste DEM)
     if (!climateResult) {
-      climateResult = await fetchOpenMeteoMultiYear(lat, lng);
+      climateResult = await fetchOpenMeteoWmoNormal(lat, lng);
     }
 
-    // 3. Si ambos fallan: REGLA DE ORO -> NO INVENTAR INFORMACIÓN
+    // 2. Respaldo Secundario: NASA POWER / MERRA-2 serie mensual 1991-2020 (~55 km, T2M + T2M_RANGE)
+    if (!climateResult) {
+      climateResult = await fetchNasaPowerWmoNormal(lat, lng);
+    }
+
+    // 3. Si ambos fallan o no superan validación: REGLA DE ORO -> NO INVENTAR INFORMACIÓN
     if (!climateResult) {
       return {
         annualMeanTemp: 0,
         annualMaxTemp: 0,
         annualMinTemp: 0,
         annualPrecipitation: 0,
-        avgHumidity: 0,
+        avgHumidity: null,
         climateType: 'Información climatológica temporalmente inaccesible',
         description:
-          'No fue posible obtener datos meteorológicos certificados de los servidores satelitales (NASA POWER / Copernicus ERA5-Land). Por política de integridad científica, no se muestran datos ficticios o inventados.',
+          'No fue posible obtener normales climatológicas validadas de los servidores de reanálisis (Copernicus ERA5-Land / NASA POWER). Por política de integridad científica, no se muestran datos ficticios o inventados.',
         monthly: [],
-        stationNote: 'Error de conexión con servidores de reanálisis. Sin datos inventados.',
+        stationNote: 'Error de conexión o validación con servidores de reanálisis. Sin datos inventados.',
         status: 'error',
         errorMessage:
-          'No fue posible consultar las normales climatológicas multi-anuales oficiales. Verifique su conexión de red e intente nuevamente.',
+          'No fue posible consultar las normales climatológicas OMM 1991–2020. Verifique su conexión e intente nuevamente en unos segundos.',
       };
     }
+
+    writeCachedNormal(lat, lng, climateResult);
 
     const {
       monthly,
@@ -511,10 +721,10 @@ export async function getClimateData(
       annualMin,
       annualPrecip,
       avgHumidity,
-      sourcePeriod,
+      sourceMetadata,
     } = climateResult;
 
-    // 4. Clasificación según Enriqueta García con la fórmula de Köppen adaptada para México
+    // 4. Clasificación según Enriqueta García (UNAM / CONABIO / INEGI)
     const garcia = classifyEnriquetaGarcia(
       annualMean,
       annualPrecip,
@@ -522,26 +732,26 @@ export async function getClimateData(
       lat,
       lng,
       elevationMeters ?? null,
-      localityName || ''
+      localityName || '',
+      sourceMetadata
     );
 
     // 5. Búsqueda de estación meteorológica oficial del SMN / CONABIO más cercana
     const nearestStation = findNearestMexicanStation(lat, lng, elevationMeters);
 
-    // 6. Doble Verificación cruzada
+    // 6. Doble Verificación cruzada con la fuente realmente utilizada
     const doubleVerification = performDoubleVerification(
       garcia,
       annualMean,
       annualPrecip,
       garcia.ptQuotient,
-      sourcePeriod,
+      sourceMetadata,
       nearestStation,
       lat,
       lng,
       elevationMeters
     );
 
-    // Clasificación bioclimática general orientada a ingeniería y geografía
     const { climateType, description } = classifyGeneralClimate(annualMean, annualPrecip, lat);
 
     return {
@@ -555,6 +765,7 @@ export async function getClimateData(
       monthly,
       garcia,
       doubleVerification,
+      sourceMetadata,
       stationNote: garcia.stationSiteNote,
       status: 'success',
     };
@@ -565,7 +776,7 @@ export async function getClimateData(
       annualMaxTemp: 0,
       annualMinTemp: 0,
       annualPrecipitation: 0,
-      avgHumidity: 0,
+      avgHumidity: null,
       climateType: 'Datos no disponibles',
       description:
         'Ocurrió una interrupción al comunicarse con los repositorios de datos climatológicos. En cumplimiento de la política de no invención de información, la clasificación no puede emitirse sin datos certificados.',

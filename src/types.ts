@@ -28,10 +28,17 @@ export interface UTMData {
   formatted: string;
 }
 
+export type OpenBasemapId =
+  | 'osm'
+  | 'topo'
+  | 'positron'
+  | 'satellite'
+  | 'hybrid';
+
 export interface ElevationData {
   elevationMeters: number | null;
   resolutionMeters?: number | null;
-  source: 'google' | 'open-meteo' | 'estimated';
+  source: 'open-meteo' | 'estimated';
   status: 'loading' | 'success' | 'error';
 }
 
@@ -81,6 +88,18 @@ export interface StationVerification {
   notes: string;
 }
 
+export interface ClimateSourceMetadata {
+  providerName: string;
+  dataset: string;
+  period: string;
+  yearsCount: number;
+  spatialResolution: string;
+  gridElevationMeters: number | null;
+  tempRangeMethod: 'direct_daily_mean' | 'diurnal_range_derived';
+  humidityAvailable: boolean;
+  isFallback: boolean;
+}
+
 export interface DoubleVerificationData {
   status: 'full_concordance' | 'topographic_variation' | 'microclimate_transition' | 'international' | 'unverified';
   verdictTitle: string;
@@ -90,6 +109,8 @@ export interface DoubleVerificationData {
   primarySource: {
     name: string;
     period: string;
+    spatialResolution?: string;
+    gridElevationMeters?: number | null;
     annualMeanTemp: number;
     annualPrecipitation: number;
     ptQuotient: number;
@@ -105,12 +126,13 @@ export interface ClimateData {
   annualMaxTemp: number;
   annualMinTemp: number;
   annualPrecipitation: number;
-  avgHumidity: number;
+  avgHumidity: number | null;
   climateType: string;
   description: string;
   monthly: MonthlyClimate[];
   garcia?: EnriquetaGarciaClimate;
   doubleVerification?: DoubleVerificationData;
+  sourceMetadata?: ClimateSourceMetadata;
   stationNote: string;
   status: 'loading' | 'success' | 'error';
   errorMessage?: string;

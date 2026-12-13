@@ -1,16 +1,30 @@
-import React from 'react';
-import { Download, FileSpreadsheet, MapPin, Share2, Check } from 'lucide-react';
-import { LocationReport } from '../types';
+import React, { useState } from 'react';
+import { Download, FileSpreadsheet, MapPin, Share2, Check, Loader2 } from 'lucide-react';
+import { LocationReport, NearbyLocality, OpenBasemapId } from '../types';
 import { VisitCounterBadge } from './VisitCounterBadge';
+import type { MapViewportSnapshot } from '../utils/exportMapPng';
 
 interface HeaderProps {
   report: LocationReport | null;
   isLoading: boolean;
   visitCount: number | null;
+  activeBasemap: OpenBasemapId;
+  getMapViewport: () => MapViewportSnapshot;
+  selectedLocality: NearbyLocality | null;
+  onPdfExportError?: (info: { message: string; alternatives: OpenBasemapId[] } | null) => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ report, isLoading, visitCount }) => {
-  const [copied, setCopied] = React.useState(false);
+export const Header: React.FC<HeaderProps> = ({
+  report,
+  isLoading,
+  visitCount,
+  activeBasemap,
+  getMapViewport,
+  selectedLocality,
+  onPdfExportError,
+}) => {
+  const [copied, setCopied] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
 
   const handleCopySummary = () => {
     if (!report) return;
@@ -33,9 +47,33 @@ Clima: ${report.climate.annualMeanTemp}°C promedio, ${report.climate.annualPrec
   };
 
   const handleExportPDF = async () => {
-    if (!report) return;
-    const { exportToPDF } = await import('../utils/exportReport');
-    exportToPDF(report);
+    if (!report || isExportingPdf) return;
+    setIsExportingPdf(true);
+    onPdfExportError?.(null);
+    try {
+      const { exportToPDF } = await import('../utils/exportReport');
+      await exportToPDF(report, {
+        viewport: getMapViewport(),
+        mapType: activeBasemap,
+        selectedLocality,
+      });
+    } catch (err: unknown) {
+      console.error('Error al exportar informe PDF:', err);
+      const { MapExportError } = await import('../utils/exportMapPng');
+      if (err instanceof MapExportError) {
+        onPdfExportError?.({
+          message: `No se pudo incluir el mapa "${activeBasemap}" en el PDF: ${err.message}`,
+          alternatives: err.alternatives,
+        });
+      } else {
+        onPdfExportError?.({
+          message: 'No fue posible renderizar el mapa activo para el PDF. Puedes generarlo con una capa compatible.',
+          alternatives: activeBasemap === 'osm' ? ['topo', 'positron'] : ['osm', 'topo'],
+        });
+      }
+    } finally {
+      setIsExportingPdf(false);
+    }
   };
 
   return (
@@ -60,7 +98,8 @@ Clima: ${report.climate.annualMeanTemp}°C promedio, ${report.climate.annualPrec
             <p className="text-xs text-slate-400">
               {report ? (
                 <span>
-                  {report.localityName ? `${report.localityName}, ` : ''}{report.administrativeArea || report.country || 'Punto seleccionado'}
+                  {report.localityName ? `${report.localityName}, ` : ''}
+                  {report.administrativeArea || report.country || 'Punto seleccionado'}
                   <span className="mx-1.5 text-slate-600">•</span>
                   <span className="font-mono text-slate-300">
                     {report.coordinates.lat.toFixed(5)}°, {report.coordinates.lng.toFixed(5)}°
@@ -101,12 +140,16 @@ Clima: ${report.climate.annualMeanTemp}°C promedio, ${report.climate.annualPrec
           <button
             id="export-pdf-btn"
             onClick={() => void handleExportPDF()}
-            disabled={!report || isLoading}
+            disabled={!report || isLoading || isExportingPdf}
             className="flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed transition shadow-sm font-semibold"
-            title="Generar informe técnico en PDF"
+            title="Generar informe técnico en PDF con mapa cartográfico y atribuciones"
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>Exportar PDF</span>
+            {isExportingPdf ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span>{isExportingPdf ? 'Generando PDF...' : 'Exportar PDF'}</span>
           </button>
         </div>
       </div>

@@ -2,9 +2,8 @@ import { Coordinates, TerrestrialRoute } from '../types';
 import { calculateDistanceKm } from './geo';
 
 /**
- * Calcula la ruta de desplazamiento por vía terrestre entre el punto de origen y un destino.
- * Prioriza Google Maps DirectionsService si está inicializado en la ventana;
- * de lo contrario, recurre al servicio de enrutamiento vial OSRM (Open Source Routing Machine).
+ * Calcula la ruta de desplazamiento por vía terrestre entre el punto de origen y un destino
+ * mediante el servicio de enrutamiento abierto OSRM (Open Source Routing Machine / OpenStreetMap).
  *
  * Si no existe conexión terrestre transitable (v. gr. cuerpos de agua, islas o terreno sin red vial),
  * retorna un estado explícito 'no_route'.
@@ -22,88 +21,13 @@ export async function calculateTerrestrialRoute(
     destination.lng
   );
 
-  // 1. Intentar con Google Maps DirectionsService si la API está lista
-  if (typeof window !== 'undefined' && (window as any).google?.maps?.DirectionsService) {
-    try {
-      const directionsService = new (window as any).google.maps.DirectionsService();
-
-      const result = await new Promise<any>((resolve, reject) => {
-        directionsService.route(
-          {
-            origin: new (window as any).google.maps.LatLng(origin.lat, origin.lng),
-            destination: new (window as any).google.maps.LatLng(destination.lat, destination.lng),
-            travelMode: (window as any).google.maps.TravelMode.DRIVING,
-            provideRouteAlternatives: false,
-          },
-          (res: any, status: string) => {
-            if (status === 'OK' && res && res.routes?.length > 0) {
-              resolve(res);
-            } else if (status === 'ZERO_RESULTS' || status === 'NOT_FOUND') {
-              resolve({ noRoute: true, status });
-            } else {
-              reject(new Error(`Directions status: ${status}`));
-            }
-          }
-        );
-      });
-
-      if (result.noRoute) {
-        return {
-          status: 'no_route',
-          destinationId,
-          destinationName,
-          destinationCoords: destination,
-          distanceKm: 0,
-          durationText: 'Sin conexión vial',
-          durationMinutes: 0,
-          sinuosityFactor: 1,
-          summaryRoads: 'Sin vías transitables',
-          path: [],
-          errorMessage: 'No existe ruta de desplazamiento por vía terrestre transitable entre estos puntos (sin conexión por red de carreteras o caminos vehiculares).',
-        };
-      }
-
-      const route = result.routes[0];
-      const leg = route.legs[0];
-      const roadDistanceKm = (leg.distance?.value || 0) / 1000;
-      const durationMin = Math.round((leg.duration?.value || 0) / 60);
-
-      // Decodificar el path de coordenadas de la ruta
-      const path: Coordinates[] = (route.overview_path || []).map((latLng: any) => ({
-        lat: typeof latLng.lat === 'function' ? latLng.lat() : latLng.lat,
-        lng: typeof latLng.lng === 'function' ? latLng.lng() : latLng.lng,
-      }));
-
-      const sinuosity = geodesicDistanceKm > 0
-        ? Math.round((roadDistanceKm / geodesicDistanceKm) * 100) / 100
-        : 1;
-
-      const steps: string[] = (leg.steps || []).map((s: any) =>
-        (s.instructions || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
-      ).filter(Boolean);
-
-      return {
-        status: 'success',
-        destinationId,
-        destinationName,
-        destinationCoords: destination,
-        distanceKm: Math.round(roadDistanceKm * 100) / 100,
-        durationText: leg.duration?.text || `${durationMin} min`,
-        durationMinutes: durationMin,
-        sinuosityFactor: sinuosity,
-        summaryRoads: route.summary || 'Red carretera regional',
-        path: path.length > 0 ? path : [origin, destination],
-        steps: steps.slice(0, 8),
-      };
-    } catch (err) {
-      console.warn('Google DirectionsService fallback activado:', err);
-    }
-  }
-
-  // 2. Respaldo directo mediante OSRM (Open Source Routing Machine)
+  // Enrutamiento vial abierto mediante OSRM (OpenStreetMap)
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
   try {
     const url = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=geojson&steps=true`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timeout);
 
     if (res.ok) {
       const data = await res.json();

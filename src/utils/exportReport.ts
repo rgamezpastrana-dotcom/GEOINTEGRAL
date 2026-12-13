@@ -1,6 +1,18 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { LocationReport } from '../types';
+import { LocationReport, NearbyLocality, OpenBasemapId } from '../types';
+import { getBasemapDefinition } from '../config/basemaps';
+import {
+  MapExportError,
+  MapViewportSnapshot,
+  renderMapDataUrlForPdf,
+} from './exportMapPng';
+
+export interface ExportPdfMapContext {
+  viewport: MapViewportSnapshot;
+  mapType: OpenBasemapId;
+  selectedLocality?: NearbyLocality | null;
+}
 
 /**
  * Exporta el reporte territorial completo a un archivo CSV estructurado con BOM UTF-8
@@ -41,7 +53,7 @@ export function exportToCSV(report: LocationReport) {
     [''],
     ['3. TOPOGRAFÍA Y ALTITUD'],
     ['Altitud', report.elevation.elevationMeters !== null ? `${report.elevation.elevationMeters} m.s.n.m.` : 'No disponible', report.elevation.elevationMeters !== null ? `${Math.round(report.elevation.elevationMeters * 3.28084)} pies` : ''],
-    ['Resolución / Fuente', report.elevation.source === 'google' ? 'Google Maps Elevation Service' : 'Modelo Digital de Elevación SRTM/Copernicus', report.elevation.status],
+    ['Resolución / Fuente', 'Modelo Digital de Elevación SRTM/Copernicus (Open-Meteo)', report.elevation.status],
     [''],
     ['4. CLASIFICACIÓN CLIMÁTICA KÖPPEN ADAPTADA POR ENRIQUETA GARCÍA (MÉXICO)'],
     ['Fórmula de Enriqueta García', garcia?.formula || 'N/A', 'Nomenclatura oficial UNAM / INEGI'],
@@ -54,17 +66,27 @@ export function exportToCSV(report: LocationReport) {
     ['Régimen de Verano', garcia?.summerType || 'N/A', ''],
     ['Marcha Ganges (g)', garcia?.gangesRegime ? 'Presente (mes más cálido antes del solsticio)' : 'Ausente', ''],
     ['Canícula / Sequía Intraestival (w\'\')', garcia?.canicula ? 'Presente (disminución de lluvias en julio/agosto)' : 'Ausente', ''],
-    ['NOTA DEL SITIO (FUENTE DE VALORES)', report.climate.stationNote || garcia?.stationSiteNote || 'ERA5-Land reanalysis / Normales UNAM', ''],
+    ['Fuente Climatológica Activa', report.climate.sourceMetadata?.providerName || 'No disponible', report.climate.sourceMetadata ? `${report.climate.sourceMetadata.period} | ${report.climate.sourceMetadata.spatialResolution}` : ''],
+    ['Humedad Relativa Media Anual', report.climate.avgHumidity !== null ? `${report.climate.avgHumidity} %` : 'N/D', 'Observada / reanálisis sin estimación sintética'],
+    ['NOTA DEL SITIO (FUENTE DE VALORES)', report.climate.stationNote || garcia?.stationSiteNote || 'Normal climatológica OMM 1991–2020', ''],
     [''],
-    ['5. DESGLOSE CLIMÁTICO MENSUAL (CLIMOGRAMA)'],
-    ['Mes', 'Temp. Media (°C)', 'Temp. Máx (°C)', 'Temp. Mín (°C)', 'Precipitación (mm)'],
+    ['5. DESGLOSE CLIMÁTICO MENSUAL (NORMALES OMM 1991-2020 / CLIMOGRAMA)'],
+    ['Mes', 'Temp. Media (°C)', 'Temp. Máx Media (°C)', 'Temp. Mín Media (°C)', 'Precipitación (mm)'],
   ];
 
   for (const m of report.climate.monthly) {
-    rows.push([m.month, m.tempAvg.toString(), m.tempMax.toString(), m.tempMin.toString(), m.precipitationMm.toString()]);
+    rows.push([m.month, m.tempAvg.toFixed(1), m.tempMax.toFixed(1), m.tempMin.toFixed(1), m.precipitationMm.toFixed(1)]);
+  }
+  if (report.climate.monthly.length === 12) {
+    rows.push([
+      'Media Anual / Total',
+      report.climate.annualMeanTemp.toFixed(1),
+      report.climate.annualMaxTemp.toFixed(1),
+      report.climate.annualMinTemp.toFixed(1),
+      report.climate.annualPrecipitation.toFixed(1),
+    ]);
   }
 
-  // Si se calculó una ruta terrestre
   if (report.terrestrialRoute) {
     rows.push(['']);
     rows.push(['6. RUTA DE DESPLAZAMIENTO POR VÍA TERRESTRE']);
@@ -118,9 +140,34 @@ export function exportToCSV(report: LocationReport) {
 }
 
 /**
- * Exporta el reporte técnico profesional a formato PDF con Köppen-Enriqueta García y Ruta Terrestre
+ * Exporta el reporte técnico profesional a formato PDF incluyendo el mapa cartográfico
+ * de alta resolución (compatible con capas vectoriales OpenFreeMap, ráster abiertas y Sin fondo),
+ * sus atribuciones oficiales, Köppen-Enriqueta García y ruta terrestre.
  */
-export function exportToPDF(report: LocationReport) {
+export async function exportToPDF(
+  report: LocationReport,
+  mapContext?: ExportPdfMapContext
+): Promise<void> {
+  // 1. Si se proporciona contexto cartográfico, generar primero el mapa de alta resolución
+  let renderedMap: {
+    dataUrl: string;
+    aspectRatio: number;
+    attribution: string;
+    basemapLabel: string;
+    licenseNote?: string;
+  } | null = null;
+
+  if (mapContext) {
+    renderedMap = await renderMapDataUrlForPdf({
+      viewport: mapContext.viewport,
+      selectedPoint: report.coordinates,
+      mapType: mapContext.mapType,
+      report,
+      selectedLocality: mapContext.selectedLocality,
+      terrestrialRoute: report.terrestrialRoute,
+    });
+  }
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -128,9 +175,11 @@ export function exportToPDF(report: LocationReport) {
   });
 
   const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
   const margin = 14;
   let y = 16;
   const garcia = report.climate.garcia;
+  const activeBasemapDef = mapContext ? getBasemapDefinition(mapContext.mapType) : null;
 
   // Encabezado Principal
   doc.setFillColor(15, 23, 42); // slate-900
@@ -152,23 +201,76 @@ export function exportToPDF(report: LocationReport) {
 
   y = 33;
 
-  // Sección 1: Identificación del Sitio
+  let sectionNum = 1;
+
+  // Sección de Mapa Cartográfico (Alta Resolución con cuadrícula, orientación y atribución)
+  if (renderedMap) {
+    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(10.5);
+    doc.setFont('helvetica', 'bold');
+    doc.text(
+      `${sectionNum}. Mapa de Ubicación Cartográfica (Base: ${renderedMap.basemapLabel})`,
+      margin,
+      y
+    );
+    sectionNum += 1;
+    y += 3.5;
+
+    const imgW = pageWidth - margin * 2;
+    const imgH = imgW / renderedMap.aspectRatio;
+
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.3);
+    doc.rect(margin - 0.5, y - 0.5, imgW + 1, imgH + 1);
+    doc.addImage(renderedMap.dataUrl, 'PNG', margin, y, imgW, imgH, undefined, 'FAST');
+
+    y += imgH + 4;
+
+    doc.setFontSize(7);
+    doc.setFont('helvetica', 'italic');
+    doc.setTextColor(71, 85, 105);
+    const attrLines = doc.splitTextToSize(
+      `Atribución cartográfica: ${renderedMap.attribution} | Sistema WGS84 (EPSG:4326 / EPSG:3857).`,
+      pageWidth - margin * 2
+    );
+    doc.text(attrLines, margin, y);
+    y += attrLines.length * 3.2 + 4;
+  }
+
+  // Sección: Identificación del Sitio
+  if (y > pageHeight - 70) {
+    doc.addPage();
+    y = 16;
+  }
+
   doc.setTextColor(15, 23, 42);
   doc.setFontSize(10.5);
   doc.setFont('helvetica', 'bold');
-  doc.text('1. Identificación y Topografía del Sitio', margin, y);
+  doc.text(`${sectionNum}. Identificación y Topografía del Sitio`, margin, y);
+  sectionNum += 1;
   y += 4.5;
+
+  const siteRows: string[][] = [
+    ['Localidad / Topónimo', report.localityName || 'Coordenada Geográfica Puntual'],
+    ['Dirección Completa', report.address || 'Sin dirección urbana'],
+    ['Entidad / Región', report.administrativeArea || report.country || 'N/A'],
+    [
+      'Altitud sobre el Nivel del Mar',
+      report.elevation.elevationMeters !== null
+        ? `${report.elevation.elevationMeters} m.s.n.m. (${Math.round(report.elevation.elevationMeters * 3.28084)} ft)`
+        : 'Pendiente',
+    ],
+    ['Fuente de Cota Altimétrica', 'Modelo Digital de Elevación SRTM/Copernicus (Open-Meteo)'],
+  ];
+
+  if (activeBasemapDef) {
+    siteRows.push(['Mapa Base Utilizado', `${activeBasemapDef.label} — ${activeBasemapDef.attributionText}`]);
+  }
 
   autoTable(doc, {
     startY: y,
     head: [['Parámetro', 'Información']],
-    body: [
-      ['Localidad / Topónimo', report.localityName || 'Coordenada Geográfica Puntual'],
-      ['Dirección Completa', report.address || 'Sin dirección urbana'],
-      ['Entidad / Región', report.administrativeArea || report.country || 'N/A'],
-      ['Altitud sobre el Nivel del Mar', report.elevation.elevationMeters !== null ? `${report.elevation.elevationMeters} m.s.n.m. (${Math.round(report.elevation.elevationMeters * 3.28084)} ft)` : 'Pendiente'],
-      ['Fuente de Cota Altimétrica', report.elevation.source === 'google' ? 'Google Maps Elevation API' : 'Modelo Digital de Elevación SRTM/Copernicus'],
-    ],
+    body: siteRows,
     theme: 'grid',
     headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8 },
     bodyStyles: { fontSize: 7.5, textColor: [30, 41, 59] },
@@ -178,10 +280,17 @@ export function exportToPDF(report: LocationReport) {
 
   y = (doc as any).lastAutoTable.finalY + 6;
 
-  // Sección 2: Coordenadas
+  // Sección: Coordenadas
+  if (y > pageHeight - 60) {
+    doc.addPage();
+    y = 16;
+  }
+
   doc.setFontSize(10.5);
   doc.setFont('helvetica', 'bold');
-  doc.text('2. Coordenadas Geográficas (DD, DMS) y Proyectadas (UTM)', margin, y);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`${sectionNum}. Coordenadas Geográficas (DD, DMS) y Proyectadas (UTM)`, margin, y);
+  sectionNum += 1;
   y += 4.5;
 
   autoTable(doc, {
@@ -202,10 +311,17 @@ export function exportToPDF(report: LocationReport) {
 
   y = (doc as any).lastAutoTable.finalY + 6;
 
-  // Sección 3: Clima según Köppen adaptado por Enriqueta García
+  // Sección: Clima según Köppen adaptado por Enriqueta García
+  if (y > pageHeight - 75) {
+    doc.addPage();
+    y = 16;
+  }
+
   doc.setFontSize(10.5);
   doc.setFont('helvetica', 'bold');
-  doc.text('3. Climatología: Sistema Köppen Adaptado por Enriqueta García (México)', margin, y);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`${sectionNum}. Climatología: Sistema Köppen Adaptado por Enriqueta García (México)`, margin, y);
+  sectionNum += 1;
   y += 4.5;
 
   autoTable(doc, {
@@ -228,6 +344,11 @@ export function exportToPDF(report: LocationReport) {
   y = (doc as any).lastAutoTable.finalY + 4;
 
   // Cuadro de Nota del Sitio
+  if (y > pageHeight - 30) {
+    doc.addPage();
+    y = 16;
+  }
+
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
   doc.roundedRect(margin, y, pageWidth - margin * 2, 14, 1.5, 1.5, 'FD');
@@ -238,39 +359,45 @@ export function exportToPDF(report: LocationReport) {
   doc.setFont('helvetica', 'italic');
   doc.setTextColor(71, 85, 105);
   const splitNote = doc.splitTextToSize(
-    report.climate.stationNote || garcia?.stationSiteNote || 'Valores derivados de la celda reticular ERA5-Land reanalysis / Normales UNAM.',
+    report.climate.stationNote || garcia?.stationSiteNote || 'Normales climatológicas OMM 1991–2020.',
     pageWidth - margin * 2 - 6
   );
   doc.text(splitNote, margin + 3, y + 8.5);
 
   y += 18;
 
-  // Si queda poco espacio, añadir página
   if (y > 210) {
     doc.addPage();
     y = 16;
   }
 
-  // Sección 4: Ruta Terrestre (si existe)
+  // Sección: Ruta Terrestre (si existe)
   if (report.terrestrialRoute) {
     doc.setFontSize(10.5);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
-    doc.text('4. Ruta de Desplazamiento por Vía Terrestre', margin, y);
+    doc.text(`${sectionNum}. Ruta de Desplazamiento por Vía Terrestre`, margin, y);
+    sectionNum += 1;
     y += 4.5;
 
     const route = report.terrestrialRoute;
-    const routeBody = route.status === 'success' ? [
-      ['Destino Terrestre', route.destinationName],
-      ['Distancia Vial por Carretera', `${route.distanceKm} km (Distancia geodésica: ${report.nearbyLocalities.find(l => l.id === route.destinationId)?.distanceKm.toFixed(2) || 'N/D'} km)`],
-      ['Tiempo Estimado en Vehículo', route.durationText],
-      ['Factor de Sinuosidad Vial', `${route.sinuosityFactor} (Relación Ruta Carretera / Línea Recta)`],
-      ['Red Carretera / Vías Principales', route.summaryRoads],
-    ] : [
-      ['Estado Vial', 'No existe conexión vial por vía terrestre transitable para vehículos entre ambos puntos.'],
-      ['Destino', route.destinationName],
-      ['Nota', route.errorMessage || 'Sin carretera transitable identificada'],
-    ];
+    const routeBody =
+      route.status === 'success'
+        ? [
+            ['Destino Terrestre', route.destinationName],
+            [
+              'Distancia Vial por Carretera',
+              `${route.distanceKm} km (Distancia geodésica: ${report.nearbyLocalities.find((l) => l.id === route.destinationId)?.distanceKm.toFixed(2) || 'N/D'} km)`,
+            ],
+            ['Tiempo Estimado en Vehículo', route.durationText],
+            ['Factor de Sinuosidad Vial', `${route.sinuosityFactor} (Relación Ruta Carretera / Línea Recta)`],
+            ['Red Carretera / Vías Principales', route.summaryRoads],
+          ]
+        : [
+            ['Estado Vial', 'No existe conexión vial por vía terrestre transitable para vehículos entre ambos puntos.'],
+            ['Destino', route.destinationName],
+            ['Nota', route.errorMessage || 'Sin carretera transitable identificada'],
+          ];
 
     autoTable(doc, {
       startY: y,
@@ -286,17 +413,16 @@ export function exportToPDF(report: LocationReport) {
     y = (doc as any).lastAutoTable.finalY + 6;
   }
 
-  // Si queda poco espacio para localidades, añadir página
   if (y > 200) {
     doc.addPage();
     y = 16;
   }
 
-  // Sección 5: Localidades Cercanas
+  // Sección: Localidades Cercanas
   doc.setFontSize(10.5);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
-  doc.text(`${report.terrestrialRoute ? '5' : '4'}. Localidades Más Cercanas (Distancia y Rumbo)`, margin, y);
+  doc.text(`${sectionNum}. Localidades Más Cercanas (Distancia y Rumbo)`, margin, y);
   y += 4.5;
 
   const nearbyRows = report.nearbyLocalities.map((loc) => [
@@ -311,7 +437,10 @@ export function exportToPDF(report: LocationReport) {
   autoTable(doc, {
     startY: y,
     head: [['Localidad', 'Tipo', 'Dist. Geodésica', 'Azimut', 'Rosa Vientos', 'Rumbo Cuadrantal']],
-    body: nearbyRows.length > 0 ? nearbyRows : [['No se registraron localidades en el radio de búsqueda.', '-', '-', '-', '-', '-']],
+    body:
+      nearbyRows.length > 0
+        ? nearbyRows
+        : [['No se registraron localidades en el radio de búsqueda.', '-', '-', '-', '-', '-']],
     theme: 'striped',
     headStyles: { fillColor: [79, 70, 229], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8 },
     bodyStyles: { fontSize: 7.5, textColor: [30, 41, 59] },
@@ -327,7 +456,7 @@ export function exportToPDF(report: LocationReport) {
     doc.text(
       `Página ${i} de ${totalPages} — R. Gámez-Pastrana • Universidad Veracruzana — Análisis Territorial y Climatológico`,
       pageWidth / 2,
-      doc.internal.pageSize.getHeight() - 8,
+      pageHeight - 8,
       { align: 'center' }
     );
   }
@@ -337,3 +466,5 @@ export function exportToPDF(report: LocationReport) {
     .toLowerCase();
   doc.save(`analisis_territorial_${safeName}.pdf`);
 }
+
+export { MapExportError };

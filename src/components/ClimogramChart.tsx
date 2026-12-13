@@ -80,11 +80,12 @@ export const ClimogramChart: React.FC<ClimogramChartProps> = ({
   const activeMonth = hoveredIdx !== null ? monthly[hoveredIdx] : null;
   const activeMonthFullName = hoveredIdx !== null ? MONTH_FULL_NAMES[hoveredIdx] : '';
 
-  // Identificar meses extremos
+  // Identificar meses extremos conforme a la definición climatológica (temperatura media mensual)
   const wettestMonth = [...monthly].sort((a, b) => b.precipitationMm - a.precipitationMm)[0];
   const driestMonth = [...monthly].sort((a, b) => a.precipitationMm - b.precipitationMm)[0];
-  const warmestMonth = [...monthly].sort((a, b) => b.tempMax - a.tempMax)[0];
-  const coldestMonth = [...monthly].sort((a, b) => a.tempMin - b.tempMin)[0];
+  const warmestMonth = [...monthly].sort((a, b) => b.tempAvg - a.tempAvg)[0];
+  const coldestMonth = [...monthly].sort((a, b) => a.tempAvg - b.tempAvg)[0];
+  const meta = climate.sourceMetadata;
 
   return (
     <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5">
@@ -228,9 +229,9 @@ export const ClimogramChart: React.FC<ClimogramChartProps> = ({
                 >
                   <rect
                     x={x}
-                    y={y}
+                    y={m.precipitationMm > 0 ? y : paddingTop + plotHeight}
                     width={barWidth}
-                    height={Math.max(2, barH)}
+                    height={m.precipitationMm > 0 ? Math.max(2, barH) : 0}
                     fill={isHovered ? `url(#${chartId}-barHover)` : `url(#${chartId}-barGradient)`}
                     rx="3"
                     className="transition-all duration-150"
@@ -246,7 +247,9 @@ export const ClimogramChart: React.FC<ClimogramChartProps> = ({
                         : 'fill-slate-500 opacity-80'
                     }`}
                   >
-                    {Math.round(m.precipitationMm)}
+                    {m.precipitationMm > 0 && m.precipitationMm < 10
+                      ? m.precipitationMm.toFixed(1)
+                      : Math.round(m.precipitationMm)}
                   </text>
                 </g>
               );
@@ -387,9 +390,10 @@ export const ClimogramChart: React.FC<ClimogramChartProps> = ({
               <Info className="w-3.5 h-3.5 text-blue-500 shrink-0" />
               <span>Pasa el cursor o toca cualquier mes para inspeccionar los valores numéricos puntuales.</span>
             </div>
-            <div className="flex items-center space-x-3 font-mono">
+            <div className="flex flex-wrap items-center gap-3 font-mono">
               <span>Lluvia Anual: <strong className="text-blue-700">{climate.annualPrecipitation} mm</strong></span>
               <span>T. Media Anual: <strong className="text-amber-700">{climate.annualMeanTemp}°C</strong></span>
+              <span>HR Media: <strong className="text-slate-700">{climate.avgHumidity !== null ? `${climate.avgHumidity}%` : 'N/D'}</strong></span>
             </div>
           </div>
         )}
@@ -410,12 +414,16 @@ export const ClimogramChart: React.FC<ClimogramChartProps> = ({
         <div className="bg-rose-50/60 p-2.5 rounded-lg border border-rose-100">
           <span className="text-[11px] text-rose-700 font-semibold block">Mes Más Cálido</span>
           <span className="font-bold text-slate-800 text-sm">{warmestMonth?.month}</span>
-          <span className="text-[11px] text-slate-500 block font-mono mt-0.5">Máx: {warmestMonth?.tempMax}°C</span>
+          <span className="text-[11px] text-slate-600 block font-mono mt-0.5">
+            Media: {warmestMonth?.tempAvg}°C <span className="text-slate-400">(Máx {warmestMonth?.tempMax}°)</span>
+          </span>
         </div>
         <div className="bg-sky-50/60 p-2.5 rounded-lg border border-sky-100">
           <span className="text-[11px] text-sky-700 font-semibold block">Mes Más Frío</span>
           <span className="font-bold text-slate-800 text-sm">{coldestMonth?.month}</span>
-          <span className="text-[11px] text-slate-500 block font-mono mt-0.5">Mín: {coldestMonth?.tempMin}°C</span>
+          <span className="text-[11px] text-slate-600 block font-mono mt-0.5">
+            Media: {coldestMonth?.tempAvg}°C <span className="text-slate-400">(Mín {coldestMonth?.tempMin}°)</span>
+          </span>
         </div>
       </div>
 
@@ -426,23 +434,33 @@ export const ClimogramChart: React.FC<ClimogramChartProps> = ({
             <Database className="w-4 h-4" />
           </div>
           <div className="flex-1 text-xs">
-            <div className="flex items-center space-x-2 mb-1">
+            <div className="flex items-center flex-wrap gap-2 mb-1">
               <span className="font-bold text-white uppercase tracking-wider text-[11px] flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
                 Nota Técnica del Sitio de Registro Climatológico
               </span>
-              <span className="px-1.5 py-0.2 rounded text-[10px] bg-indigo-900/60 text-indigo-300 border border-indigo-700/50">
-                ERA5-Land / Normales UNAM
+              <span className="px-1.5 py-0.5 rounded text-[10px] bg-indigo-900/60 text-indigo-200 border border-indigo-700/50">
+                {meta ? `${meta.providerName}` : 'Normal OMM 1991–2020'}
               </span>
             </div>
             <p className="text-slate-300 leading-relaxed text-[11px]">
               {stationNote || climate.stationNote || (
-                `Valores meteorológicos calculados específicamente para la celda geográfica de ${localityName || 'el sitio de estudio'}, referenciados con modelos de reanálisis reticular de alta resolución (ERA5-Land / Copernicus) y clasificados conforme a los parámetros de Enriqueta García.`
+                `Valores meteorológicos correspondientes a la celda geográfica de ${localityName || 'el sitio de estudio'}, clasificados conforme a Enriqueta García (UNAM / CONABIO).`
               )}
             </p>
+            {meta?.tempRangeMethod === 'diurnal_range_derived' && (
+              <p className="text-amber-300/90 leading-relaxed text-[10.5px] mt-1.5">
+                Nota de respaldo MERRA-2: T. Máx y T. Mín medias diarias derivadas de T. Media y amplitud térmica diurna media mensual (T2M ± T2M_RANGE / 2), evitando los extremos absolutos de NASA POWER.
+              </p>
+            )}
             <div className="mt-2 pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between text-[10px] text-slate-400 gap-2">
-              <span>Resolución espacial de malla: ~9 km (0.1°) con interpolación topográfica</span>
-              <span>Régimen: Ciclo anual consolidado (Normales climatológicas históricas)</span>
+              <span>
+                Resolución de malla: {meta?.spatialResolution || 'Verificada'}
+                {meta?.gridElevationMeters !== null && meta?.gridElevationMeters !== undefined
+                  ? ` • Cota celda: ${meta.gridElevationMeters} m`
+                  : ''}
+              </span>
+              <span>Periodo: {meta?.period || 'Normal OMM 1991–2020 (30 años)'}</span>
             </div>
           </div>
         </div>

@@ -1,7 +1,17 @@
-import { Coordinates, LocationReport, NearbyLocality, TerrestrialRoute } from '../types';
+import { Coordinates, LocationReport, NearbyLocality, OpenBasemapId, TerrestrialRoute } from '../types';
+import {
+  getBasemapDefinition,
+  getWebGLMaxTextureSize,
+  isWebGLSupported,
+} from '../config/basemaps';
+import { ensureMaplibreWorkerConfigured } from './configureMaplibreWorker';
+import {
+  drawHypsometricLegend,
+  renderTerrariumTileToHypsometricCanvas,
+} from './hypsometricRenderer';
 import { getFullDMS } from './geo';
 
-export type ExportMapLayerType = 'roadmap' | 'terrain' | 'satellite' | 'hybrid';
+export type ExportMapLayerType = OpenBasemapId;
 
 export interface MapViewportSnapshot {
   center: Coordinates;
@@ -25,6 +35,31 @@ export interface ExportMapPngOptions {
   showCompassRose?: boolean;
   showScaleAndMetadata?: boolean;
   gridFormat?: 'dms' | 'dd';
+}
+
+export type MapExportErrorCode =
+  | 'WEBGL_UNAVAILABLE'
+  | 'VECTOR_RENDER_FAILED'
+  | 'CORS_OR_NETWORK_FAILED'
+  | 'CANVAS_ERROR';
+
+export class MapExportError extends Error {
+  public readonly code: MapExportErrorCode;
+  public readonly basemapId: OpenBasemapId;
+  public readonly alternatives: OpenBasemapId[];
+
+  constructor(
+    message: string,
+    code: MapExportErrorCode,
+    basemapId: OpenBasemapId,
+    alternatives: OpenBasemapId[]
+  ) {
+    super(message);
+    this.name = 'MapExportError';
+    this.code = code;
+    this.basemapId = basemapId;
+    this.alternatives = alternatives;
+  }
 }
 
 // ============================================================================
@@ -56,14 +91,12 @@ function crc32(bytes: Uint8Array): number {
  * (11,811 píxeles por metro en ejes X e Y, unidad = metro).
  */
 function injectPngDpi(pngBytes: Uint8Array, dpi = 300): Uint8Array {
-  // Verificar firma PNG (8 bytes)
   if (pngBytes.length < 33 || pngBytes[0] !== 0x89 || pngBytes[1] !== 0x50) {
     return pngBytes;
   }
 
   const ppm = Math.round(dpi / 0.0254); // 300 DPI -> 11811 px/m
 
-  // Construir chunk pHYs: 4 bytes length (9) + 4 bytes 'pHYs' + 9 bytes data + 4 bytes CRC = 21 bytes
   const physChunk = new Uint8Array(21);
   const physView = new DataView(physChunk.buffer);
   physView.setUint32(0, 9, false);
@@ -78,16 +111,15 @@ function injectPngDpi(pngBytes: Uint8Array, dpi = 300): Uint8Array {
   const crc = crc32(physChunk.subarray(4, 17));
   physView.setUint32(17, crc, false);
 
-  // Recorrer chunks originales: omitir cualquier pHYs existente e insertar justo después de IHDR
   const parts: Uint8Array[] = [pngBytes.subarray(0, 8)];
   const view = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
   let offset = 8;
   let inserted = false;
 
-  while (offset + 8 <= pngBytes.length) {
+  while (offset + 12 <= pngBytes.length) {
     const length = view.getUint32(offset, false);
     const chunkEnd = offset + 12 + length;
-    if (chunkEnd > pngBytes.length) break;
+    if (length > 0x7fffffff || chunkEnd > pngBytes.length || chunkEnd <= offset) break;
 
     const type = String.fromCharCode(
       pngBytes[offset + 4],
@@ -145,64 +177,16 @@ function worldPxToLatLng(x: number, y: number, zoom: number): Coordinates {
 }
 
 // ============================================================================
-// 3. Carga concurrente de teselas cartográficas con CORS
+// 3. Carga concurrente de teselas ráster con CORS y renderizado vectorial WebGL
 // ============================================================================
 
-interface TileProviderConfig {
-  primaryUrl: (z: number, x: number, y: number) => string;
-  overlayUrl?: (z: number, x: number, y: number) => string;
-  fallbackUrl: (z: number, x: number, y: number) => string;
-  maxZoom: number;
-  attribution: string;
-  isDarkBasemap: boolean;
-}
-
-function getTileProvider(mapType: ExportMapLayerType): TileProviderConfig {
-  if (mapType === 'satellite' || mapType === 'hybrid') {
-    return {
-      primaryUrl: (z, x, y) =>
-        `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`,
-      overlayUrl: (z, x, y) =>
-        `https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/${z}/${y}/${x}`,
-      fallbackUrl: (z, x, y) =>
-        `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`,
-      maxZoom: 18,
-      attribution: 'Imagen satelital: Esri, Maxar, Earthstar Geographics',
-      isDarkBasemap: true,
-    };
-  }
-
-  if (mapType === 'terrain') {
-    return {
-      primaryUrl: (z, x, y) =>
-        `https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/${z}/${y}/${x}`,
-      fallbackUrl: (z, x, y) =>
-        `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
-      maxZoom: 17,
-      attribution: 'Relieve topográfico: Esri World Topo Map, SRTM, OpenStreetMap',
-      isDarkBasemap: false,
-    };
-  }
-
-  // roadmap
-  return {
-    primaryUrl: (z, x, y) =>
-      `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
-    fallbackUrl: (z, x, y) =>
-      `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`,
-    maxZoom: 18,
-    attribution: 'Cartografía base: © OpenStreetMap colaboradores',
-    isDarkBasemap: false,
-  };
-}
-
-function loadImageWithCors(url: string, timeoutMs = 8000): Promise<HTMLImageElement | null> {
+function loadImageWithCors(url: string, timeoutMs = 9000): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     let settled = false;
 
-    const timer = setTimeout(() => {
+    const timer = window.setTimeout(() => {
       if (!settled) {
         settled = true;
         resolve(null);
@@ -212,7 +196,7 @@ function loadImageWithCors(url: string, timeoutMs = 8000): Promise<HTMLImageElem
     img.onload = () => {
       if (!settled) {
         settled = true;
-        clearTimeout(timer);
+        window.clearTimeout(timer);
         resolve(img);
       }
     };
@@ -220,7 +204,7 @@ function loadImageWithCors(url: string, timeoutMs = 8000): Promise<HTMLImageElem
     img.onerror = () => {
       if (!settled) {
         settled = true;
-        clearTimeout(timer);
+        window.clearTimeout(timer);
         resolve(null);
       }
     };
@@ -231,7 +215,7 @@ function loadImageWithCors(url: string, timeoutMs = 8000): Promise<HTMLImageElem
 
 async function runWithConcurrency<T>(
   tasks: Array<() => Promise<T>>,
-  concurrency = 8
+  concurrency = 6
 ): Promise<T[]> {
   const results: T[] = new Array(tasks.length);
   let nextIdx = 0;
@@ -246,6 +230,196 @@ async function runWithConcurrency<T>(
   const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, () => worker());
   await Promise.all(workers);
   return results;
+}
+
+function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => resolve());
+    } else {
+      window.setTimeout(resolve, 16);
+    }
+  });
+}
+
+/**
+ * Renderiza un mapa vectorial OpenFreeMap con MapLibre GL JS a alta resolución
+ * (pixelRatio >= 2) en un lienzo WebGL fuera de pantalla y lo copia sobre el canvas 2D destino.
+ */
+async function renderVectorBasemapToCanvas(params: {
+  ctx: CanvasRenderingContext2D;
+  basemapId: OpenBasemapId;
+  styleUrl: string;
+  centerMerc: Coordinates;
+  tileZoom: number;
+  spanXAtZ: number;
+  mapX: number;
+  mapY: number;
+  mapW: number;
+  mapH: number;
+}): Promise<void> {
+  const { ctx, basemapId, styleUrl, centerMerc, tileZoom, spanXAtZ, mapX, mapY, mapW, mapH } = params;
+
+  if (!isWebGLSupported()) {
+    throw new MapExportError(
+      'Tu navegador no dispone de aceleración WebGL para exportar capas vectoriales de OpenFreeMap.',
+      'WEBGL_UNAVAILABLE',
+      basemapId,
+      ['osm', 'topo']
+    );
+  }
+
+  const maxTex = getWebGLMaxTextureSize();
+  const safeMaxDim = maxTex > 0 ? Math.min(maxTex, 4096) : 4096;
+
+  // Escala física efectiva respetando límites de textura WebGL sin perder nitidez de impresión
+  const maxTargetDim = Math.max(mapW, mapH);
+  const physicalScale = maxTargetDim > safeMaxDim ? safeMaxDim / maxTargetDim : 1;
+  const physicalW = Math.max(512, Math.round(mapW * physicalScale));
+  const physicalH = Math.max(384, Math.round(mapH * physicalScale));
+
+  // Usar pixelRatio=2 para obtener trazos y etiquetas nítidas proporcionales a 300 DPI
+  const pixelRatio = physicalW >= 1800 ? 2 : 1.5;
+  const renderCssW = Math.round(physicalW / pixelRatio);
+  const renderCssH = Math.round(physicalH / pixelRatio);
+
+  // Fórmula exacta de equivalencia entre Web Mercator (256px) y MapLibre GL (512px)
+  const mlZoom = Math.max(
+    0,
+    Math.min(20, tileZoom + Math.log2(renderCssW / (2 * spanXAtZ)))
+  );
+
+  ensureMaplibreWorkerConfigured();
+  const maplibregl = await import('maplibre-gl');
+
+  const offscreenDiv = document.createElement('div');
+  offscreenDiv.setAttribute('aria-hidden', 'true');
+  offscreenDiv.style.position = 'fixed';
+  offscreenDiv.style.left = '-20000px';
+  offscreenDiv.style.top = '-20000px';
+  offscreenDiv.style.width = `${renderCssW}px`;
+  offscreenDiv.style.height = `${renderCssH}px`;
+  offscreenDiv.style.opacity = '0';
+  offscreenDiv.style.pointerEvents = 'none';
+  offscreenDiv.style.overflow = 'hidden';
+  document.body.appendChild(offscreenDiv);
+
+  let glMap: import('maplibre-gl').Map | null = null;
+
+  try {
+    await yieldToMainThread();
+
+    glMap = new maplibregl.Map({
+      container: offscreenDiv,
+      style: styleUrl,
+      center: [centerMerc.lng, centerMerc.lat],
+      zoom: mlZoom,
+      interactive: false,
+      attributionControl: false,
+      fadeDuration: 0,
+      pixelRatio,
+      canvasContextAttributes: {
+        preserveDrawingBuffer: true,
+        antialias: true,
+      },
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let styleLoaded = false;
+
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeoutId);
+        if (err) reject(err);
+        else resolve();
+      };
+
+      const timeoutId = window.setTimeout(() => {
+        if (styleLoaded) {
+          // Si el estilo ya cargó y solo quedó algún recurso pendiente menor, continuar con captura
+          finish();
+        } else {
+          finish(
+            new MapExportError(
+              'Tiempo de espera agotado al renderizar la capa vectorial de OpenFreeMap en alta resolución.',
+              'VECTOR_RENDER_FAILED',
+              basemapId,
+              ['osm', 'topo']
+            )
+          );
+        }
+      }, 18000);
+
+      glMap!.on('style.load', () => {
+        styleLoaded = true;
+      });
+
+      glMap!.once('idle', () => {
+        finish();
+      });
+
+      glMap!.on('error', (ev: { error?: { message?: string } }) => {
+        const msg = ev?.error?.message || '';
+        if (
+          !styleLoaded &&
+          (msg.includes('Failed to fetch') ||
+            msg.includes('NetworkError') ||
+            msg.includes('WebGL') ||
+            msg.includes('404') ||
+            msg.includes('403'))
+        ) {
+          finish(
+            new MapExportError(
+              'No se pudo descargar o renderizar el estilo vectorial de OpenFreeMap para la exportación.',
+              'VECTOR_RENDER_FAILED',
+              basemapId,
+              ['osm', 'topo']
+            )
+          );
+        }
+      });
+    });
+
+    // Garantizar al menos un frame de pintura WebGL completo antes de copiar
+    await yieldToMainThread();
+    glMap.triggerRepaint();
+    await yieldToMainThread();
+
+    const glCanvas = glMap.getCanvas();
+    if (!glCanvas || glCanvas.width === 0 || glCanvas.height === 0) {
+      throw new MapExportError(
+        'El lienzo WebGL no generó imagen válida para esta capa vectorial.',
+        'VECTOR_RENDER_FAILED',
+        basemapId,
+        ['osm', 'topo']
+      );
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(glCanvas, mapX, mapY, mapW, mapH);
+  } catch (err) {
+    if (err instanceof MapExportError) {
+      throw err;
+    }
+    throw new MapExportError(
+      'No fue posible capturar la capa vectorial con WebGL en este navegador.',
+      'VECTOR_RENDER_FAILED',
+      basemapId,
+      ['osm', 'topo']
+    );
+  } finally {
+    try {
+      glMap?.remove();
+    } catch {
+      // Ignorar errores al liberar contexto WebGL
+    }
+    if (offscreenDiv.parentNode) {
+      offscreenDiv.parentNode.removeChild(offscreenDiv);
+    }
+  }
 }
 
 // ============================================================================
@@ -308,7 +482,6 @@ function formatGridCoordinate(value: number, isLat: boolean, format: 'dms' | 'dd
     return `${absVal.toFixed(decimals)}° ${dir}`;
   }
 
-  // Formato DMS compacto y limpio para márgenes cartográficos
   const totalSec = Math.round(absVal * 3600);
   const deg = Math.floor(totalSec / 3600);
   const min = Math.floor((totalSec % 3600) / 60);
@@ -320,10 +493,6 @@ function formatGridCoordinate(value: number, isLat: boolean, format: 'dms' | 'dd
   return `${deg}°${String(min).padStart(2, '0')}'${String(sec).padStart(2, '0')}" ${dir}`;
 }
 
-/**
- * Dibuja una estrella de orientación (rosa de los vientos cartográfica de 8 puntas)
- * completamente vectorial a resolución nativa de 300 DPI.
- */
 function drawCompassRose(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -332,7 +501,6 @@ function drawCompassRose(
 ) {
   ctx.save();
 
-  // Fondo circular semitransparente de alto contraste para legibilidad sobre satélite o calles
   ctx.beginPath();
   ctx.arc(cx, cy, radius * 1.38, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
@@ -345,19 +513,17 @@ function drawCompassRose(
   ctx.strokeStyle = '#0f172a';
   ctx.stroke();
 
-  // Anillo graduado interior
   ctx.beginPath();
   ctx.arc(cx, cy, radius * 0.92, 0, Math.PI * 2);
   ctx.lineWidth = 2;
   ctx.strokeStyle = '#64748b';
   ctx.stroke();
 
-  // Marcas de graduación cada 15°
   for (let deg = 0; deg < 360; deg += 15) {
     const rad = ((deg - 90) * Math.PI) / 180;
     const isMajor = deg % 45 === 0;
     const rOuter = radius * 0.92;
-    const rInner = isMajor ? radius * 0.80 : radius * 0.85;
+    const rInner = isMajor ? radius * 0.8 : radius * 0.85;
     ctx.beginPath();
     ctx.moveTo(cx + Math.cos(rad) * rInner, cy + Math.sin(rad) * rInner);
     ctx.lineTo(cx + Math.cos(rad) * rOuter, cy + Math.sin(rad) * rOuter);
@@ -366,7 +532,6 @@ function drawCompassRose(
     ctx.stroke();
   }
 
-  // Función auxiliar para dibujar cada punta biselada (mitad oscura, mitad clara)
   const drawStarPoint = (
     angleDeg: number,
     length: number,
@@ -385,7 +550,6 @@ function drawCompassRose(
     const rightX = cx + Math.cos(rightRad) * halfWidth;
     const rightY = cy + Math.sin(rightRad) * halfWidth;
 
-    // Mitad derecha (oscura)
     ctx.beginPath();
     ctx.moveTo(cx, cy);
     ctx.lineTo(tipX, tipY);
@@ -397,7 +561,6 @@ function drawCompassRose(
     ctx.strokeStyle = '#0f172a';
     ctx.stroke();
 
-    // Mitad izquierda (clara)
     ctx.beginPath();
     ctx.moveTo(cx, cy);
     ctx.lineTo(tipX, tipY);
@@ -410,14 +573,12 @@ function drawCompassRose(
     ctx.stroke();
   };
 
-  // 4 puntas intercardinales (NE, SE, SO, NO)
   const interRadius = radius * 0.68;
   const interHalfWidth = radius * 0.14;
   [45, 135, 225, 315].forEach((ang) => {
     drawStarPoint(ang, interRadius, interHalfWidth, '#475569', '#e2e8f0');
   });
 
-  // 4 puntas cardinales (N, E, S, O) — Norte destacado en esmeralda/negro cartográfico
   const cardRadius = radius * 0.96;
   const cardHalfWidth = radius * 0.2;
   drawStarPoint(0, cardRadius * 1.04, cardHalfWidth, '#059669', '#0f172a');
@@ -425,7 +586,6 @@ function drawCompassRose(
   drawStarPoint(180, cardRadius, cardHalfWidth, '#0f172a', '#ffffff');
   drawStarPoint(270, cardRadius, cardHalfWidth, '#0f172a', '#ffffff');
 
-  // Centro de la estrella
   ctx.beginPath();
   ctx.arc(cx, cy, radius * 0.08, 0, Math.PI * 2);
   ctx.fillStyle = '#ffffff';
@@ -434,7 +594,6 @@ function drawCompassRose(
   ctx.strokeStyle = '#0f172a';
   ctx.stroke();
 
-  // Etiquetas cardinales (N, S, E, O)
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = `800 ${Math.round(radius * 0.34)}px system-ui, -apple-system, sans-serif`;
@@ -448,7 +607,6 @@ function drawCompassRose(
   ctx.fillText('E', cx + radius * 1.17, cy);
   ctx.fillText('O', cx - radius * 1.17, cy);
 
-  // Etiquetas intercardinales pequeñas
   ctx.font = `600 ${Math.round(radius * 0.16)}px system-ui, -apple-system, sans-serif`;
   ctx.fillStyle = '#475569';
   const diagDist = radius * 0.86;
@@ -461,14 +619,12 @@ function drawCompassRose(
   ctx.restore();
 }
 
-/**
- * Dibuja la escala gráfica métrica y la escala numérica aproximada en la esquina inferior izquierda.
- */
 function drawScaleBar(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
-  metersPerCanvasPx: number
+  metersPerCanvasPx: number,
+  targetDpi = 300
 ) {
   const maxBarWidthPx = 420;
   const maxMeters = maxBarWidthPx * metersPerCanvasPx;
@@ -488,8 +644,7 @@ function drawScaleBar(
   const boxWidth = Math.max(barWidthPx + padX * 2, 280);
   const boxHeight = 96;
 
-  // Escala numérica aproximada a 300 DPI (1 px = 0.0254 / 300 m)
-  const metersPerPaperPx = 0.0254 / 300;
+  const metersPerPaperPx = 0.0254 / targetDpi;
   const rawScaleDenom = metersPerCanvasPx / metersPerPaperPx;
   const roundedDenom =
     rawScaleDenom >= 100000
@@ -500,7 +655,6 @@ function drawScaleBar(
 
   ctx.save();
 
-  // Placa de fondo
   ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
   ctx.shadowColor = 'rgba(15, 23, 42, 0.22)';
   ctx.shadowBlur = 14;
@@ -511,7 +665,6 @@ function drawScaleBar(
   ctx.strokeStyle = '#0f172a';
   ctx.strokeRect(x, y - boxHeight, boxWidth, boxHeight);
 
-  // Escala numérica
   ctx.fillStyle = '#0f172a';
   ctx.font = '700 22px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'left';
@@ -522,7 +675,6 @@ function drawScaleBar(
     y - boxHeight + padY - 4
   );
 
-  // Barra segmentada en 4 tramos alternos
   const barX = x + padX;
   const barY = y - boxHeight + 52;
   const segments = 4;
@@ -536,7 +688,6 @@ function drawScaleBar(
   ctx.strokeStyle = '#0f172a';
   ctx.strokeRect(barX, barY, barWidthPx, barHeight);
 
-  // Etiquetas de distancia (0, mitad, total)
   const formatDist = (m: number) => (m >= 1000 ? `${m / 1000} km` : `${m} m`);
   ctx.fillStyle = '#334155';
   ctx.font = '600 18px ui-monospace, SFMono-Regular, monospace';
@@ -554,9 +705,6 @@ function drawScaleBar(
   ctx.restore();
 }
 
-/**
- * Dibuja un marcador cartográfico limpio de alta resolución.
- */
 function drawMapPin(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -566,13 +714,11 @@ function drawMapPin(
 ) {
   ctx.save();
 
-  // Sombra
   ctx.beginPath();
   ctx.ellipse(x, y, 16, 7, 0, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
   ctx.fill();
 
-  // Retícula fina de precisión en la coordenada exacta
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 5;
   ctx.beginPath();
@@ -591,7 +737,6 @@ function drawMapPin(
   ctx.lineTo(x, y + 18);
   ctx.stroke();
 
-  // Pin clásico
   const r = 20;
   const cy = y - 34;
   ctx.beginPath();
@@ -604,13 +749,11 @@ function drawMapPin(
   ctx.strokeStyle = '#ffffff';
   ctx.stroke();
 
-  // Punto blanco interior
   ctx.beginPath();
   ctx.arc(x, cy, 7.5, 0, Math.PI * 2);
   ctx.fillStyle = '#ffffff';
   ctx.fill();
 
-  // Etiqueta del sitio
   if (label) {
     ctx.font = '700 24px system-ui, -apple-system, sans-serif';
     const textWidth = ctx.measureText(label).width;
@@ -648,10 +791,24 @@ function drawMapPin(
 }
 
 // ============================================================================
-// 5. Exportador Principal 300 DPI PNG
+// 5. Motor Unificado de Renderizado Cartográfico (Ráster, Vectorial y Sin fondo)
 // ============================================================================
 
-export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promise<void> {
+export interface RenderedMapResult {
+  canvas: HTMLCanvasElement;
+  attribution: string;
+  basemapLabel: string;
+  licenseNote?: string;
+}
+
+export async function renderCartographicMapCanvas(
+  options: ExportMapPngOptions & {
+    canvasWidth?: number;
+    canvasHeight?: number;
+    targetDpi?: number;
+    compactLayout?: boolean;
+  }
+): Promise<RenderedMapResult> {
   const {
     viewport,
     selectedPoint,
@@ -663,16 +820,35 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
     showCompassRose = true,
     showScaleAndMetadata = true,
     gridFormat = 'dms',
+    canvasWidth = 3000,
+    canvasHeight = 2100,
+    targetDpi = 300,
+    compactLayout = false,
   } = options;
 
-  // Lámina cartográfica de 10" × 7" a 300 DPI reales (3000 × 2100 px)
-  const CANVAS_W = 3000;
-  const CANVAS_H = 2100;
+  const CANVAS_W = canvasWidth;
+  const CANVAS_H = canvasHeight;
 
-  const MARGIN_LEFT = showGrid ? 215 : 80;
-  const MARGIN_RIGHT = showGrid ? 215 : 80;
-  const MARGIN_TOP = showScaleAndMetadata ? 220 : showGrid ? 130 : 80;
-  const MARGIN_BOTTOM = showScaleAndMetadata ? 220 : showGrid ? 130 : 80;
+  const MARGIN_LEFT = showGrid ? (compactLayout ? 175 : 215) : 60;
+  const MARGIN_RIGHT = showGrid ? (compactLayout ? 175 : 215) : 60;
+  const MARGIN_TOP = compactLayout
+    ? showGrid
+      ? 95
+      : 40
+    : showScaleAndMetadata
+    ? 220
+    : showGrid
+    ? 130
+    : 80;
+  const MARGIN_BOTTOM = compactLayout
+    ? showGrid
+      ? 110
+      : 50
+    : showScaleAndMetadata
+    ? 220
+    : showGrid
+    ? 130
+    : 80;
 
   const MAP_X = MARGIN_LEFT;
   const MAP_Y = MARGIN_TOP;
@@ -684,41 +860,50 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
   canvas.height = CANVAS_H;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
-    throw new Error('No fue posible inicializar el contexto gráfico Canvas 2D.');
+    throw new MapExportError(
+      'No fue posible inicializar el contexto gráfico Canvas 2D.',
+      'CANVAS_ERROR',
+      mapType,
+      ['osm']
+    );
   }
 
   // Fondo blanco puro de lámina cartográfica
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
-  const provider = getTileProvider(mapType);
+  const basemap = getBasemapDefinition(mapType);
 
-  // Determinar la extensión geográfica exacta de la zona visible
+  // Determinar extensión geográfica exacta de la zona visible
   let centerLat = viewport.center.lat;
   let centerLng = viewport.center.lng;
-  let baseZoom = Math.max(2, Math.min(provider.maxZoom, viewport.zoom || 11));
+  const baseZoom = Math.max(2, Math.min(basemap.maxZoom, viewport.zoom || 11));
 
   let worldSpanX: number;
   if (viewport.bounds && viewport.bounds.east > viewport.bounds.west) {
     const pNW = latLngToWorldPx(viewport.bounds.north, viewport.bounds.west, baseZoom);
     const pSE = latLngToWorldPx(viewport.bounds.south, viewport.bounds.east, baseZoom);
     worldSpanX = Math.max(64, Math.abs(pSE.x - pNW.x));
-    centerLat = (viewport.bounds.north + viewport.bounds.south) / 2;
-    centerLng = (viewport.bounds.east + viewport.bounds.west) / 2;
+    const midMerc = worldPxToLatLng((pNW.x + pSE.x) / 2, (pNW.y + pSE.y) / 2, baseZoom);
+    centerLat = midMerc.lat;
+    centerLng = midMerc.lng;
   } else {
-    // Si no hay bounds explícitos, equivaler a un visor estándar de 950px de ancho
     worldSpanX = 950;
   }
 
-  // Calcular el nivel de zoom de teselas óptimo para resolución nítida de 300 DPI (tope ~80 teselas)
+  // Calcular zoom de trabajo óptimo respetando políticas de uso de servidores ráster/DEM
   const desiredScaleFactor = MAP_W / worldSpanX;
   const zoomBoost = Math.log2(desiredScaleFactor);
-  let tileZoom = Math.min(provider.maxZoom, Math.max(2, Math.round(baseZoom + zoomBoost)));
+  const maxAllowedTileZoom =
+    basemap.kind === 'raster' || basemap.kind === 'hypsometric'
+      ? basemap.maxNativeZoom
+      : basemap.maxZoom;
+  let tileZoom = Math.min(maxAllowedTileZoom, Math.max(2, Math.round(baseZoom + zoomBoost)));
 
   const computeTileBounds = (z: number) => {
     const scaleRatio = Math.pow(2, z - baseZoom);
     const spanXAtZ = worldSpanX * scaleRatio;
-    const pxScale = MAP_W / spanXAtZ; // píxeles de canvas por píxel de tesela a zoom z
+    const pxScale = MAP_W / spanXAtZ;
     const spanYAtZ = MAP_H / pxScale;
 
     const cPx = latLngToWorldPx(centerLat, centerLng, z);
@@ -733,6 +918,7 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
     const maxTileY = Math.floor(maxWorldY / TILE_SIZE);
 
     return {
+      spanXAtZ,
       pxScale,
       minWorldX,
       maxWorldX,
@@ -747,14 +933,16 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
   };
 
   let layout = computeTileBounds(tileZoom);
-  while (layout.tileCount > 84 && tileZoom > 2) {
+  // Tope conservador para respetar políticas de uso de teselas abiertas (OSM/DEM/EOX)
+  const maxTilesBudget =
+    basemap.kind === 'raster' || basemap.kind === 'hypsometric' ? 64 : 128;
+  while (layout.tileCount > maxTilesBudget && tileZoom > 2) {
     tileZoom -= 1;
     layout = computeTileBounds(tileZoom);
   }
 
   const maxTileIdx = Math.pow(2, tileZoom) - 1;
 
-  // Conversores entre Lat/Lng y coordenadas del Canvas 300 DPI
   const latLngToCanvas = (lat: number, lng: number) => {
     const wp = latLngToWorldPx(lat, lng, tileZoom);
     return {
@@ -763,62 +951,185 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
     };
   };
 
-  // Cargar teselas en paralelo con concurrencia controlada
-  interface TileJob {
-    tx: number;
-    ty: number;
-    drawX: number;
-    drawY: number;
-    drawSize: number;
-  }
-
-  const jobs: TileJob[] = [];
-  for (let tx = layout.minTileX; tx <= layout.maxTileX; tx++) {
-    for (let ty = layout.minTileY; ty <= layout.maxTileY; ty++) {
-      if (ty < 0 || ty > maxTileIdx) continue;
-      const drawX = MAP_X + (tx * TILE_SIZE - layout.minWorldX) * layout.pxScale;
-      const drawY = MAP_Y + (ty * TILE_SIZE - layout.minWorldY) * layout.pxScale;
-      const drawSize = TILE_SIZE * layout.pxScale;
-      jobs.push({ tx, ty, drawX, drawY, drawSize });
-    }
-  }
-
-  const loadedTiles = await runWithConcurrency(
-    jobs.map((job) => async () => {
-      const wrappedX = ((job.tx % (maxTileIdx + 1)) + (maxTileIdx + 1)) % (maxTileIdx + 1);
-      let baseImg = await loadImageWithCors(provider.primaryUrl(tileZoom, wrappedX, job.ty));
-      if (!baseImg) {
-        baseImg = await loadImageWithCors(provider.fallbackUrl(tileZoom, wrappedX, job.ty));
-      }
-      let overlayImg: HTMLImageElement | null = null;
-      if (provider.overlayUrl) {
-        overlayImg = await loadImageWithCors(provider.overlayUrl(tileZoom, wrappedX, job.ty));
-      }
-      return { job, baseImg, overlayImg };
-    }),
-    8
-  );
-
-  // Recortar área cartográfica interior y renderizar las teselas
+  // Recortar área cartográfica interior y renderizar la capa base correspondiente
   ctx.save();
   ctx.beginPath();
   ctx.rect(MAP_X, MAP_Y, MAP_W, MAP_H);
   ctx.clip();
 
-  ctx.fillStyle = provider.isDarkBasemap ? '#1e293b' : '#e2e8f0';
-  ctx.fillRect(MAP_X, MAP_Y, MAP_W, MAP_H);
+  if (basemap.kind === 'vector' && basemap.styleUrl) {
+    ctx.fillStyle = basemap.isDark ? '#0f172a' : '#f1f5f9';
+    ctx.fillRect(MAP_X, MAP_Y, MAP_W, MAP_H);
 
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
+    const centerMerc = worldPxToLatLng(
+      (layout.minWorldX + layout.maxWorldX) / 2,
+      (layout.minWorldY + layout.maxWorldY) / 2,
+      tileZoom
+    );
 
-  for (const { job, baseImg, overlayImg } of loadedTiles) {
-    // +0.75px para evitar costuras subpíxel entre teselas
-    if (baseImg) {
-      ctx.drawImage(baseImg, job.drawX, job.drawY, job.drawSize + 0.75, job.drawSize + 0.75);
+    await renderVectorBasemapToCanvas({
+      ctx,
+      basemapId: basemap.id,
+      styleUrl: basemap.styleUrl,
+      centerMerc,
+      tileZoom,
+      spanXAtZ: layout.spanXAtZ,
+      mapX: MAP_X,
+      mapY: MAP_Y,
+      mapW: MAP_W,
+      mapH: MAP_H,
+    });
+  } else if (basemap.kind === 'hypsometric' && basemap.buildTileUrl) {
+    ctx.fillStyle = '#e5ece0';
+    ctx.fillRect(MAP_X, MAP_Y, MAP_W, MAP_H);
+
+    interface TileJob {
+      tx: number;
+      ty: number;
+      drawX: number;
+      drawY: number;
+      drawSize: number;
     }
-    if (overlayImg) {
-      ctx.drawImage(overlayImg, job.drawX, job.drawY, job.drawSize + 0.75, job.drawSize + 0.75);
+
+    const jobs: TileJob[] = [];
+    for (let tx = layout.minTileX; tx <= layout.maxTileX; tx++) {
+      for (let ty = layout.minTileY; ty <= layout.maxTileY; ty++) {
+        if (ty < 0 || ty > maxTileIdx) continue;
+        const drawX = MAP_X + (tx * TILE_SIZE - layout.minWorldX) * layout.pxScale;
+        const drawY = MAP_Y + (ty * TILE_SIZE - layout.minWorldY) * layout.pxScale;
+        const drawSize = TILE_SIZE * layout.pxScale;
+        jobs.push({ tx, ty, drawX, drawY, drawSize });
+      }
     }
+
+    const buildDemUrl = basemap.buildTileUrl;
+    const loadedDemTiles = await runWithConcurrency(
+      jobs.map((job) => async () => {
+        const wrappedX = ((job.tx % (maxTileIdx + 1)) + (maxTileIdx + 1)) % (maxTileIdx + 1);
+        const img = await loadImageWithCors(buildDemUrl(tileZoom, wrappedX, job.ty));
+        return { job, img };
+      }),
+      6
+    );
+
+    let successCount = 0;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    for (const { job, img } of loadedDemTiles) {
+      if (img) {
+        successCount += 1;
+        const hypsoCanvas = renderTerrariumTileToHypsometricCanvas(img, tileZoom, job.ty);
+        ctx.drawImage(hypsoCanvas, job.drawX, job.drawY, job.drawSize + 0.75, job.drawSize + 0.75);
+      }
+    }
+
+    if (jobs.length > 0 && successCount === 0) {
+      ctx.restore();
+      throw new MapExportError(
+        'No fue posible descargar las teselas de elevación MDE para la exportación topográfica hipsométrica. Puedes usar una capa alternativa compatible.',
+        'CORS_OR_NETWORK_FAILED',
+        basemap.id,
+        ['osm', 'positron']
+      );
+    }
+  } else if (basemap.kind === 'raster' && basemap.buildTileUrl) {
+    ctx.fillStyle = basemap.isDark ? '#0f172a' : '#e2e8f0';
+    ctx.fillRect(MAP_X, MAP_Y, MAP_W, MAP_H);
+
+    interface TileJob {
+      tx: number;
+      ty: number;
+      drawX: number;
+      drawY: number;
+      drawSize: number;
+    }
+
+    const jobs: TileJob[] = [];
+    for (let tx = layout.minTileX; tx <= layout.maxTileX; tx++) {
+      for (let ty = layout.minTileY; ty <= layout.maxTileY; ty++) {
+        if (ty < 0 || ty > maxTileIdx) continue;
+        const drawX = MAP_X + (tx * TILE_SIZE - layout.minWorldX) * layout.pxScale;
+        const drawY = MAP_Y + (ty * TILE_SIZE - layout.minWorldY) * layout.pxScale;
+        const drawSize = TILE_SIZE * layout.pxScale;
+        jobs.push({ tx, ty, drawX, drawY, drawSize });
+      }
+    }
+
+    const buildUrl = basemap.buildTileUrl;
+    const loadedTiles = await runWithConcurrency(
+      jobs.map((job) => async () => {
+        const wrappedX = ((job.tx % (maxTileIdx + 1)) + (maxTileIdx + 1)) % (maxTileIdx + 1);
+        const img = await loadImageWithCors(buildUrl(tileZoom, wrappedX, job.ty));
+        return { job, img };
+      }),
+      6
+    );
+
+    let successCount = 0;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    for (const { job, img } of loadedTiles) {
+      if (img) {
+        successCount += 1;
+        ctx.drawImage(img, job.drawX, job.drawY, job.drawSize + 0.75, job.drawSize + 0.75);
+      }
+    }
+
+    if (jobs.length > 0 && successCount === 0) {
+      ctx.restore();
+      const alternatives: OpenBasemapId[] =
+        basemap.id === 'osm' ? ['positron', 'topo'] : ['osm', 'topo'];
+      throw new MapExportError(
+        `No fue posible descargar las teselas de "${basemap.label}" con permisos CORS para exportación. Puedes usar una capa alternativa compatible.`,
+        'CORS_OR_NETWORK_FAILED',
+        basemap.id,
+        alternatives
+      );
+    }
+  }
+
+  // Superponer capa transparente de toponimia, vías y límites para Topográfico e Híbrido
+  if (basemap.buildOverlayTileUrl) {
+    const overlayZoom = Math.min(tileZoom, basemap.overlayMaxNativeZoom ?? 14);
+    const overlayMaxIdx = Math.pow(2, overlayZoom) - 1;
+    const overlayScaleFactor = Math.pow(2, tileZoom - overlayZoom);
+    const ovMinX = Math.floor(layout.minWorldX / (TILE_SIZE * overlayScaleFactor));
+    const ovMaxX = Math.floor(layout.maxWorldX / (TILE_SIZE * overlayScaleFactor));
+    const ovMinY = Math.floor(layout.minWorldY / (TILE_SIZE * overlayScaleFactor));
+    const ovMaxY = Math.floor(layout.maxWorldY / (TILE_SIZE * overlayScaleFactor));
+
+    const ovJobs: Array<{ tx: number; ty: number; drawX: number; drawY: number; drawSize: number }> = [];
+    for (let tx = ovMinX; tx <= ovMaxX; tx++) {
+      for (let ty = ovMinY; ty <= ovMaxY; ty++) {
+        if (ty < 0 || ty > overlayMaxIdx) continue;
+        const worldTileSize = TILE_SIZE * overlayScaleFactor;
+        const drawX = MAP_X + (tx * worldTileSize - layout.minWorldX) * layout.pxScale;
+        const drawY = MAP_Y + (ty * worldTileSize - layout.minWorldY) * layout.pxScale;
+        const drawSize = worldTileSize * layout.pxScale;
+        ovJobs.push({ tx, ty, drawX, drawY, drawSize });
+      }
+    }
+
+    const buildOvUrl = basemap.buildOverlayTileUrl;
+    const loadedOverlays = await runWithConcurrency(
+      ovJobs.map((job) => async () => {
+        const wrappedX = ((job.tx % (overlayMaxIdx + 1)) + (overlayMaxIdx + 1)) % (overlayMaxIdx + 1);
+        const img = await loadImageWithCors(buildOvUrl(overlayZoom, wrappedX, job.ty));
+        return { job, img };
+      }),
+      6
+    );
+
+    ctx.save();
+    ctx.globalAlpha = basemap.overlayOpacity ?? 0.85;
+    for (const { job, img } of loadedOverlays) {
+      if (img) {
+        ctx.drawImage(img, job.drawX, job.drawY, job.drawSize + 0.75, job.drawSize + 0.75);
+      }
+    }
+    ctx.restore();
   }
 
   // Calcular límites geográficos reales del recuadro exportado
@@ -854,9 +1165,9 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
   // Dibujar líneas de cuadrícula de coordenadas dentro del mapa
   if (showGrid) {
     ctx.save();
-    ctx.strokeStyle = provider.isDarkBasemap
+    ctx.strokeStyle = basemap.isDark
       ? 'rgba(255, 255, 255, 0.45)'
-      : 'rgba(15, 23, 42, 0.32)';
+      : 'rgba(15, 23, 42, 0.30)';
     ctx.lineWidth = 1.8;
     ctx.setLineDash([]);
 
@@ -877,7 +1188,7 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
     }
 
     // Cruces de intersección finas
-    ctx.strokeStyle = provider.isDarkBasemap
+    ctx.strokeStyle = basemap.isDark
       ? 'rgba(255, 255, 255, 0.85)'
       : 'rgba(15, 23, 42, 0.65)';
     ctx.lineWidth = 2.2;
@@ -904,7 +1215,6 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
       if (idx === 0) ctx.moveTo(c.x, c.y);
       else ctx.lineTo(c.x, c.y);
     });
-    // Halo blanco exterior para contraste
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.strokeStyle = '#ffffff';
@@ -953,17 +1263,23 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
       : `${selectedPoint.lat.toFixed(4)}°, ${selectedPoint.lng.toFixed(4)}°`;
   drawMapPin(ctx, mainPin.x, mainPin.y, '#059669', mainLabel);
 
-  // Dibujar Estrella de Orientación (Rosa de los Vientos) en esquina superior derecha del mapa
+  // Estrella de Orientación (Rosa de los Vientos)
   if (showCompassRose) {
-    drawCompassRose(ctx, MAP_X + MAP_W - 145, MAP_Y + 145, 92);
+    const roseRadius = compactLayout ? 72 : 92;
+    const roseOffset = compactLayout ? 115 : 145;
+    drawCompassRose(ctx, MAP_X + MAP_W - roseOffset, MAP_Y + roseOffset, roseRadius);
   }
 
-  // Dibujar Escala Gráfica en esquina inferior izquierda del mapa
+  // Escala Gráfica y Leyenda Hipsométrica (cuando aplica)
   if (showScaleAndMetadata) {
     const metersPerTilePx =
       (156543.03392 * Math.cos((centerLat * Math.PI) / 180)) / Math.pow(2, tileZoom);
     const metersPerCanvasPx = metersPerTilePx / layout.pxScale;
-    drawScaleBar(ctx, MAP_X + 36, MAP_Y + MAP_H - 36, metersPerCanvasPx);
+    drawScaleBar(ctx, MAP_X + 36, MAP_Y + MAP_H - 36, metersPerCanvasPx, targetDpi);
+
+    if (basemap.kind === 'hypsometric') {
+      drawHypsometricLegend(ctx, MAP_X + MAP_W - 36, MAP_Y + MAP_H - 36, compactLayout);
+    }
   }
 
   ctx.restore(); // Fin de clip del área del mapa
@@ -972,12 +1288,10 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
   // 6. Marco Cartográfico Doble + Marcas y Etiquetas de Cuadrícula (4 bordes)
   // ==========================================================================
 
-  // Marco interior (neatline)
   ctx.lineWidth = 3.5;
   ctx.strokeStyle = '#0f172a';
   ctx.strokeRect(MAP_X, MAP_Y, MAP_W, MAP_H);
 
-  // Marco exterior fino
   const framePad = 14;
   ctx.lineWidth = 1.8;
   ctx.strokeStyle = '#334155';
@@ -993,14 +1307,14 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
     ctx.fillStyle = '#0f172a';
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 2.4;
-    ctx.font = '600 22px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.font = compactLayout
+      ? '600 18px ui-monospace, SFMono-Regular, Menlo, monospace'
+      : '600 22px ui-monospace, SFMono-Regular, Menlo, monospace';
 
-    // Etiquetas de Longitud (borde superior e inferior)
     for (const lng of meridians) {
       const { x } = latLngToCanvas(centerLat, lng);
       const label = formatGridCoordinate(lng, false, gridFormat, lngStep);
 
-      // Tick superior
       ctx.beginPath();
       ctx.moveTo(x, MAP_Y);
       ctx.lineTo(x, MAP_Y - framePad - 8);
@@ -1010,7 +1324,6 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
       ctx.textBaseline = 'bottom';
       ctx.fillText(label, x, MAP_Y - framePad - 14);
 
-      // Tick inferior
       ctx.beginPath();
       ctx.moveTo(x, MAP_Y + MAP_H);
       ctx.lineTo(x, MAP_Y + MAP_H + framePad + 8);
@@ -1021,12 +1334,10 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
       ctx.fillText(label, x, MAP_Y + MAP_H + framePad + 14);
     }
 
-    // Etiquetas de Latitud (borde izquierdo y derecho)
     for (const lat of parallels) {
       const { y } = latLngToCanvas(lat, centerLng);
       const label = formatGridCoordinate(lat, true, gridFormat, latStep);
 
-      // Tick izquierdo
       ctx.beginPath();
       ctx.moveTo(MAP_X, y);
       ctx.lineTo(MAP_X - framePad - 8, y);
@@ -1036,7 +1347,6 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
       ctx.textBaseline = 'middle';
       ctx.fillText(label, MAP_X - framePad - 14, y);
 
-      // Tick derecho
       ctx.beginPath();
       ctx.moveTo(MAP_X + MAP_W, y);
       ctx.lineTo(MAP_X + MAP_W + framePad + 8, y);
@@ -1051,10 +1361,9 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
   }
 
   // ==========================================================================
-  // 7. Encabezado Cartográfico y Ficha Técnica Inferior (300 DPI)
+  // 7. Encabezado Cartográfico y Ficha Técnica Inferior (modo lámina PNG)
   // ==========================================================================
-  if (showScaleAndMetadata) {
-    // Encabezado superior
+  if (showScaleAndMetadata && !compactLayout) {
     const placeTitle = report?.localityName
       ? `${report.localityName}${report.administrativeArea ? `, ${report.administrativeArea}` : ''}${report.country ? ` — ${report.country}` : ''}`
       : `Zona Geográfica (${selectedPoint.lat.toFixed(5)}°, ${selectedPoint.lng.toFixed(5)}°)`;
@@ -1065,7 +1374,6 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
     ctx.textBaseline = 'top';
     ctx.fillText(`MAPA DE UBICACIÓN: ${placeTitle.toUpperCase()}`, MAP_X - framePad, 44);
 
-    // Línea de metadatos técnicos del punto
     const fullDms = getFullDMS(selectedPoint.lat, selectedPoint.lng);
     const dmsLat = fullDms.lat.formatted;
     const dmsLng = fullDms.lng.formatted;
@@ -1086,7 +1394,6 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
       102
     );
 
-    // Separador fino superior
     ctx.strokeStyle = '#cbd5e1';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -1094,7 +1401,6 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
     ctx.lineTo(MAP_X + MAP_W + framePad, 144);
     ctx.stroke();
 
-    // Pie técnico inferior
     const footerTopY = MAP_Y + MAP_H + 86;
     ctx.strokeStyle = '#cbd5e1';
     ctx.lineWidth = 2;
@@ -1114,14 +1420,13 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
     );
 
     ctx.fillStyle = '#475569';
-    ctx.font = '500 20px system-ui, -apple-system, sans-serif';
+    ctx.font = '500 19px system-ui, -apple-system, sans-serif';
     ctx.fillText(
-      `${provider.attribution}  •  Cuadrícula geográfica (${gridFormat === 'dms' ? 'Grados, Minutos y Segundos' : 'Grados Decimales'})`,
+      `${basemap.attributionText}  •  Cuadrícula (${gridFormat === 'dms' ? 'GMS' : 'Grados Decimales'})`,
       MAP_X - framePad,
       footerTopY + 52
     );
 
-    // Créditos institucionales a la derecha del pie
     ctx.textAlign = 'right';
     ctx.fillStyle = '#047857';
     ctx.font = '700 22px system-ui, -apple-system, sans-serif';
@@ -1141,21 +1446,104 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
     ctx.fillText(`Fecha de emisión: ${dateStr}`, MAP_X + MAP_W + framePad, footerTopY + 52);
   }
 
-  // ==========================================================================
-  // 8. Exportar a Blob PNG con metadatos reales de 300 DPI y descargar
-  // ==========================================================================
-  const rawBlob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (blob) resolve(blob);
-      else reject(new Error('No fue posible codificar la imagen PNG del mapa.'));
-    }, 'image/png');
+  return {
+    canvas,
+    attribution: basemap.attributionText,
+    basemapLabel: basemap.label,
+    licenseNote: basemap.licenseNote,
+  };
+}
+
+/**
+ * Genera un Data URL PNG de alta resolución del mapa actual para incrustar en informes PDF
+ * manteniendo atribuciones cartográficas, cuadrícula, rosa de los vientos y escala gráfica.
+ */
+export async function renderMapDataUrlForPdf(
+  options: ExportMapPngOptions
+): Promise<{
+  dataUrl: string;
+  aspectRatio: number;
+  attribution: string;
+  basemapLabel: string;
+  licenseNote?: string;
+}> {
+  // 2100 × 1380 px equivale a ~300 DPI efectivos al imprimirse en un bloque de 182 mm de ancho en hoja A4
+  const width = 2100;
+  const height = 1380;
+
+  const rendered = await renderCartographicMapCanvas({
+    ...options,
+    canvasWidth: width,
+    canvasHeight: height,
+    targetDpi: 300,
+    compactLayout: true,
+    showGrid: true,
+    showCompassRose: true,
+    showScaleAndMetadata: true,
   });
+
+  try {
+    const dataUrl = rendered.canvas.toDataURL('image/png');
+    return {
+      dataUrl,
+      aspectRatio: width / height,
+      attribution: rendered.attribution,
+      basemapLabel: rendered.basemapLabel,
+      licenseNote: rendered.licenseNote,
+    };
+  } catch {
+    const alternatives: OpenBasemapId[] =
+      options.mapType === 'osm' ? ['positron', 'topo'] : ['osm', 'topo'];
+    throw new MapExportError(
+      'El navegador bloqueó la lectura del lienzo por restricciones CORS de esta capa base.',
+      'CORS_OR_NETWORK_FAILED',
+      options.mapType,
+      alternatives
+    );
+  }
+}
+
+/**
+ * Exporta una lámina cartográfica PNG de 10" × 7" a 300 DPI reales (3000 × 2100 px)
+ * con metadatos pHYs exactos y soporte para capas ráster, hipsométrica y vectorial OpenFreeMap.
+ */
+export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promise<void> {
+  const { report, selectedPoint } = options;
+
+  const { canvas } = await renderCartographicMapCanvas({
+    ...options,
+    canvasWidth: 3000,
+    canvasHeight: 2100,
+    targetDpi: 300,
+    compactLayout: false,
+  });
+
+  let rawBlob: Blob;
+  try {
+    rawBlob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('No fue posible codificar la imagen PNG del mapa.'));
+      }, 'image/png');
+    });
+  } catch {
+    const alternatives: OpenBasemapId[] =
+      options.mapType === 'osm' ? ['positron', 'topo'] : ['osm', 'topo'];
+    throw new MapExportError(
+      'El navegador restringió la exportación del lienzo por política CORS de la capa seleccionada.',
+      'CORS_OR_NETWORK_FAILED',
+      options.mapType,
+      alternatives
+    );
+  }
 
   const rawBuffer = await rawBlob.arrayBuffer();
   const dpiPngBytes = injectPngDpi(new Uint8Array(rawBuffer), 300);
   const finalBlob = new Blob([dpiPngBytes], { type: 'image/png' });
 
-  const safeName = (report?.localityName || `zona_${selectedPoint.lat.toFixed(3)}_${selectedPoint.lng.toFixed(3)}`)
+  const safeName = (
+    report?.localityName || `zona_${selectedPoint.lat.toFixed(3)}_${selectedPoint.lng.toFixed(3)}`
+  )
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
@@ -1170,5 +1558,5 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }

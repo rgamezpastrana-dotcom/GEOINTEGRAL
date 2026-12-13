@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   Layers,
   MapPin,
@@ -12,236 +12,244 @@ import {
   Compass,
   Grid3x3,
   SlidersHorizontal,
-  X
+  X,
+  Info,
+  Box,
+  Map as MapIcon,
+  Check,
+  Undo2,
 } from 'lucide-react';
-import { Coordinates, LocationReport, NearbyLocality, TerrestrialRoute } from '../types';
-import { LeafletMap } from './LeafletMap';
+import { Coordinates, LocationReport, NearbyLocality, OpenBasemapId, TerrestrialRoute } from '../types';
+import { OPEN_BASEMAPS, getBasemapDefinition } from '../config/basemaps';
+import { HYPSOMETRIC_CSS_GRADIENT } from '../utils/hypsometricRenderer';
+import { LeafletMap, type LeafletReliefOverlayProps } from './LeafletMap';
+import { Terrain3DMap } from './terrain/Terrain3DMap';
 import type { MapViewportSnapshot } from '../utils/exportMapPng';
+import type {
+  Terrain3DConfig,
+  TerrainMapViewMode,
+} from '../types/terrain';
+import {
+  buildPaletteCssGradient,
+  getTerrainLayerDefinition,
+} from '../utils/terrain/palettes';
 
-const LazyGoogleMapsView = lazy(() => import('./GoogleMapsView'));
+export interface MapSectionReliefProps extends LeafletReliefOverlayProps {
+  isReliefModuleActive: boolean;
+  viewMode: TerrainMapViewMode;
+  onViewModeChange: (mode: TerrainMapViewMode) => void;
+  terrain3DConfig: Terrain3DConfig;
+  onTerrain3DConfigChange: (next: Partial<Terrain3DConfig>) => void;
+  onFinishDrawing?: () => void;
+  onUndoDraftVertex?: () => void;
+  onCancelDrawing?: () => void;
+}
 
 interface MapSectionProps {
-  apiKey: string;
   center: Coordinates;
   onCoordinatesChange: (coords: Coordinates) => void;
   selectedLocality: NearbyLocality | null;
   terrestrialRoute?: TerrestrialRoute | null;
   report?: LocationReport | null;
-  onMapLoaded?: (map: google.maps.Map) => void;
+  mapType: OpenBasemapId;
+  onMapTypeChange: (basemap: OpenBasemapId) => void;
+  viewportRef: React.MutableRefObject<MapViewportSnapshot>;
+  onViewportChange?: (view: MapViewportSnapshot) => void;
+  reliefProps?: MapSectionReliefProps;
 }
 
-type MapType = 'roadmap' | 'satellite' | 'hybrid' | 'terrain';
-type MapEngine = 'google' | 'leaflet';
+interface ExportCompatibilityErrorState {
+  message: string;
+  alternatives: OpenBasemapId[];
+}
 
 export const MapSection: React.FC<MapSectionProps> = ({
-  apiKey,
   center,
   onCoordinatesChange,
   selectedLocality,
   terrestrialRoute,
   report,
-  onMapLoaded,
+  mapType,
+  onMapTypeChange,
+  viewportRef,
+  onViewportChange,
+  reliefProps,
 }) => {
-  const [mapType, setMapType] = useState<MapType>('roadmap');
-  const [mapEngine, setMapEngine] = useState<MapEngine>('leaflet');
   const [isCrosshairActive, setIsCrosshairActive] = useState(true);
-  const [googleQuotaExceeded, setGoogleQuotaExceeded] = useState(false);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
   // Estado y configuración de exportación PNG a 300 DPI
   const [showExportPanel, setShowExportPanel] = useState(false);
   const [isExportingPng, setIsExportingPng] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<ExportCompatibilityErrorState | null>(null);
   const [exportGrid, setExportGrid] = useState(true);
   const [exportCompass, setExportCompass] = useState(true);
   const [exportMetadata, setExportMetadata] = useState(true);
   const [exportGridFormat, setExportGridFormat] = useState<'dms' | 'dd'>('dms');
 
-  const viewportRef = useRef<MapViewportSnapshot>({
-    center,
-    zoom: 11,
-  });
+  const handleViewChange = useCallback(
+    (view: MapViewportSnapshot) => {
+      viewportRef.current = view;
+      onViewportChange?.(view);
+    },
+    [viewportRef, onViewportChange]
+  );
 
-  const handleViewChange = useCallback((view: MapViewportSnapshot) => {
-    viewportRef.current = view;
-  }, []);
+  const handleBasemapFallback = useCallback(
+    (_failedId: OpenBasemapId, fallbackId: OpenBasemapId, reason: string) => {
+      setFallbackNotice(reason);
+      onMapTypeChange(fallbackId);
+    },
+    [onMapTypeChange]
+  );
 
-  const handleExportPng300Dpi = async () => {
+  const handleSelectBasemap = (id: OpenBasemapId) => {
+    setFallbackNotice(null);
+    setExportError(null);
+    onMapTypeChange(id);
+  };
+
+  const runPngExport = async (targetBasemap: OpenBasemapId) => {
     setIsExportingPng(true);
     setExportError(null);
     try {
-      const { exportMapToPng300Dpi } = await import('../utils/exportMapPng');
-      await exportMapToPng300Dpi({
-        viewport: viewportRef.current,
-        selectedPoint: center,
-        mapType,
-        report,
-        selectedLocality,
-        terrestrialRoute,
-        showGrid: exportGrid,
-        showCompassRose: exportCompass,
-        showScaleAndMetadata: exportMetadata,
-        gridFormat: exportGridFormat,
-      });
+      const hasThematicRelief =
+        Boolean(reliefProps) &&
+        reliefProps!.layerConfig.activeLayer !== 'none';
+
+      if (hasThematicRelief && reliefProps) {
+        const { exportReliefMapToPng300Dpi } = await import('../utils/terrain/terrainExports');
+        await exportReliefMapToPng300Dpi({
+          viewport: viewportRef.current,
+          selectedPoint: center,
+          mapType: targetBasemap,
+          sourceType: reliefProps.sourceType,
+          localDem: reliefProps.localDem,
+          layerConfig: reliefProps.layerConfig,
+          surfaceSelection: reliefProps.surfaceSelection,
+          profileVertices: reliefProps.profileVertices,
+          showGrid: exportGrid,
+          showCompassRose: exportCompass,
+          showScaleAndMetadata: exportMetadata,
+          gridFormat: exportGridFormat,
+        });
+      } else {
+        const { exportMapToPng300Dpi } = await import('../utils/exportMapPng');
+        await exportMapToPng300Dpi({
+          viewport: viewportRef.current,
+          selectedPoint: center,
+          mapType: targetBasemap,
+          report,
+          selectedLocality,
+          terrestrialRoute,
+          showGrid: exportGrid,
+          showCompassRose: exportCompass,
+          showScaleAndMetadata: exportMetadata,
+          gridFormat: exportGridFormat,
+        });
+      }
       setShowExportPanel(false);
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('Error al exportar mapa PNG 300 DPI:', err);
-      setExportError('No fue posible generar la imagen PNG. Intenta nuevamente.');
+      const { MapExportError } = await import('../utils/exportMapPng');
+      if (err instanceof MapExportError) {
+        setExportError({
+          message: err.message,
+          alternatives: err.alternatives,
+        });
+      } else {
+        setExportError({
+          message: 'No fue posible generar la imagen PNG con la capa actual. Puedes intentar con una capa alternativa compatible.',
+          alternatives: targetBasemap === 'osm' ? ['topo', 'positron'] : ['osm', 'topo'],
+        });
+      }
     } finally {
       setIsExportingPng(false);
     }
   };
 
-  // Detectar y capturar de forma preventiva fallos de cuota o autenticación en Google Maps
-  useEffect(() => {
-    const previousAuthFailure = (window as any).gm_authFailure;
-
-    (window as any).gm_authFailure = () => {
-      console.warn('Google Maps gm_authFailure detectado (cuota excedida o sin cuenta de facturación). Activando visor geoespacial de respaldo.');
-      setGoogleQuotaExceeded(true);
-      setMapEngine('leaflet');
-      if (typeof previousAuthFailure === 'function') {
-        try {
-          previousAuthFailure();
-        } catch (e) {
-          // ignore
-        }
-      }
-    };
-
-    // Escuchar mensajes de error de cuota en el contexto de ventana
-    const handleWindowError = (e: ErrorEvent) => {
-      const msg = (e.message || '').toLowerCase();
-      if (
-        msg.includes('daily request quota') ||
-        msg.includes('maps-no-account') ||
-        msg.includes('over_query_limit')
-      ) {
-        console.warn('Cuota de Google Maps excedida detectada en evento global.');
-        setGoogleQuotaExceeded(true);
-        setMapEngine('leaflet');
-      }
-    };
-
-    window.addEventListener('error', handleWindowError);
-
-    return () => {
-      window.removeEventListener('error', handleWindowError);
-      (window as any).gm_authFailure = previousAuthFailure;
-    };
-  }, []);
-
-  const handleMapClick = useCallback(
-    (e: any) => {
-      if (e.detail?.latLng) {
-        const lat =
-          typeof e.detail.latLng.lat === 'function' ? e.detail.latLng.lat() : e.detail.latLng.lat;
-        const lng =
-          typeof e.detail.latLng.lng === 'function' ? e.detail.latLng.lng() : e.detail.latLng.lng;
-        onCoordinatesChange({ lat, lng });
-      }
-    },
-    [onCoordinatesChange]
-  );
+  const activeBasemap = getBasemapDefinition(mapType);
 
   return (
     <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col mb-4">
-      {/* Alerta informativa si la cuota de Google Maps está alcanzada */}
-      {googleQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-900">
-          <div className="flex items-center space-x-2">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>
-              <strong>Límite de cuota diaria de Google Maps alcanzado:</strong> Se ha activado de forma automática el <strong>visor geoespacial continuo de alta disponibilidad (OpenStreetMap / Esri Satélite)</strong> para que puedas seguir explorando coordenadas, altitud, clima y rutas terrestres sin interrupciones.
-            </span>
-          </div>
-          <button
-            onClick={() => setGoogleQuotaExceeded(false)}
-            className="text-amber-700 hover:text-amber-950 font-bold px-2 py-0.5 rounded text-sm hover:bg-amber-100 transition shrink-0"
-            title="Descartar aviso"
-          >
-            ×
-          </button>
-        </div>
-      )}
-
       {/* Barra de control superior del mapa */}
       <div className="relative z-[1050] bg-slate-50 border-b border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center space-x-2">
           <span className="font-semibold text-slate-700 flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-            Navegación en Mapa
+            <Globe2 className="w-3.5 h-3.5 text-emerald-600" />
+            Cartografía Abierta
           </span>
           <span className="text-slate-400">|</span>
-          <span className="text-slate-500 hidden sm:inline">
+          <span className="text-slate-500 hidden xl:inline">
             Haz clic o arrastra el marcador para fijar coordenadas y analizar el territorio
           </span>
         </div>
 
-        <div className="flex items-center space-x-2">
-          {/* Conmutador de Motor de Mapa */}
-          <div className="flex rounded-lg bg-slate-200/80 p-0.5 font-medium text-[11px]">
-            <button
-              onClick={() => setMapEngine('leaflet')}
-              className={`px-2 py-1 rounded-md transition flex items-center gap-1 ${
-                mapEngine === 'leaflet'
-                  ? 'bg-emerald-600 text-white shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-              title="Visor cartográfico interactivo de alta disponibilidad sin límites de cuota"
-            >
-              <Globe2 className="w-3 h-3" />
-              <span>Cartografía Abierta</span>
-            </button>
-            <button
-              onClick={() => {
-                setMapEngine('google');
-              }}
-              className={`px-2 py-1 rounded-md transition flex items-center gap-1 ${
-                mapEngine === 'google'
-                  ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-              title="Google Maps JavaScript API"
-            >
-              <span>Google Maps</span>
-            </button>
+        <div className="flex items-center flex-wrap gap-2">
+          {/* Selector completo de 9 mapas base abiertos sin claves API */}
+          <div
+            className="flex flex-wrap rounded-lg bg-slate-200/80 p-0.5 font-medium text-[11px] gap-0.5"
+            role="group"
+            aria-label="Selector de mapas base"
+          >
+            {OPEN_BASEMAPS.map((basemap) => (
+              <button
+                key={basemap.id}
+                type="button"
+                onClick={() => handleSelectBasemap(basemap.id)}
+                title={basemap.description}
+                aria-pressed={mapType === basemap.id}
+                className={`px-2 py-1 rounded-md transition whitespace-nowrap ${
+                  mapType === basemap.id
+                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {basemap.label}
+              </button>
+            ))}
           </div>
 
-          {/* Selector de capa / vista */}
-          <div className="flex rounded-lg bg-slate-200/80 p-0.5 font-medium">
-            <button
-              onClick={() => setMapType('roadmap')}
-              className={`px-2 py-1 rounded-md transition ${
-                mapType === 'roadmap'
-                  ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+          {/* Selector de vista 2D (Leaflet) / 3D (MapLibre Terreno) */}
+          {reliefProps && reliefProps.isReliefModuleActive && (
+            <div
+              className="flex rounded-lg bg-slate-200/80 p-0.5 font-medium text-[11px] gap-0.5"
+              role="group"
+              aria-label="Modo de visualización del mapa"
             >
-              Calles
-            </button>
-            <button
-              onClick={() => setMapType('terrain')}
-              className={`px-2 py-1 rounded-md transition ${
-                mapType === 'terrain'
-                  ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Relieve
-            </button>
-            <button
-              onClick={() => setMapType('hybrid')}
-              className={`px-2 py-1 rounded-md transition ${
-                mapType === 'hybrid' || mapType === 'satellite'
-                  ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Satélite
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => reliefProps.onViewModeChange('2d')}
+                aria-pressed={reliefProps.viewMode === '2d'}
+                className={`px-2 py-1 rounded-md flex items-center gap-1 transition whitespace-nowrap ${
+                  reliefProps.viewMode === '2d'
+                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+                title="Vista cartográfica 2D (Leaflet)"
+              >
+                <MapIcon className="w-3 h-3" />
+                <span>2D</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => reliefProps.onViewModeChange('3d')}
+                aria-pressed={reliefProps.viewMode === '3d'}
+                className={`px-2 py-1 rounded-md flex items-center gap-1 transition whitespace-nowrap ${
+                  reliefProps.viewMode === '3d'
+                    ? 'bg-slate-900 text-white shadow-xs font-semibold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+                title="Visualización tridimensional del relieve (MapLibre GL JS)"
+              >
+                <Box className="w-3 h-3" />
+                <span>3D</span>
+              </button>
+            </div>
+          )}
 
           <button
+            type="button"
             onClick={() => setIsCrosshairActive(!isCrosshairActive)}
             className={`p-1.5 rounded-lg border transition ${
               isCrosshairActive
@@ -275,7 +283,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
             </button>
 
             {showExportPanel && (
-              <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl border border-slate-200 shadow-xl p-4 z-40 text-xs text-slate-700">
+              <div className="absolute right-0 mt-2 w-80 sm:w-88 bg-white rounded-xl border border-slate-200 shadow-xl p-4 z-40 text-xs text-slate-700">
                 <div className="flex items-center justify-between pb-2.5 mb-3 border-b border-slate-100">
                   <div>
                     <h3 className="font-bold text-slate-900 flex items-center gap-1.5">
@@ -283,7 +291,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
                       <span>Exportar Mapa Cartográfico</span>
                     </h3>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      PNG de impresión • 300 DPI reales (3000 × 2100 px)
+                      Lámina PNG en alta resolución para impresión (300 DPI)
                     </p>
                   </div>
                   <button
@@ -294,6 +302,25 @@ export const MapSection: React.FC<MapSectionProps> = ({
                   >
                     <X className="w-4 h-4" />
                   </button>
+                </div>
+
+                {/* Resumen de la capa base activa y atribuciones */}
+                <div className="mb-3 px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800">Capa activa: {activeBasemap.label}</span>
+                    <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">
+                      {activeBasemap.kind === 'vector'
+                        ? 'Vectorial WebGL'
+                        : activeBasemap.kind === 'hypsometric'
+                        ? 'Hipsométrico MDE'
+                        : 'Ráster abierto'}
+                    </span>
+                  </div>
+                  {activeBasemap.licenseNote && (
+                    <p className="mt-1 text-[10px] text-amber-700">
+                      Licencia EOX Sentinel-2: {activeBasemap.licenseNote}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-2.5">
@@ -368,22 +395,44 @@ export const MapSection: React.FC<MapSectionProps> = ({
                 </div>
 
                 {exportError && (
-                  <p className="mt-3 text-[11px] text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
-                    {exportError}
-                  </p>
+                  <div className="mt-3 text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2.5 space-y-2">
+                    <p className="leading-snug">{exportError.message}</p>
+                    {exportError.alternatives.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {exportError.alternatives.map((altId) => {
+                          const altDef = getBasemapDefinition(altId);
+                          return (
+                            <button
+                              key={altId}
+                              type="button"
+                              disabled={isExportingPng}
+                              onClick={() => void runPngExport(altId)}
+                              className="px-2 py-1 rounded bg-white border border-rose-300 text-rose-800 hover:bg-rose-100 font-semibold text-[10px] transition"
+                            >
+                              Exportar con {altDef.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 <button
                   id="confirm-export-png-btn"
                   type="button"
-                  onClick={handleExportPng300Dpi}
+                  onClick={() => void runPngExport(mapType)}
                   disabled={isExportingPng}
                   className="mt-4 w-full py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-semibold flex items-center justify-center space-x-2 transition shadow-xs"
                 >
                   {isExportingPng ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Renderizando teselas a 300 DPI...</span>
+                      <span>
+                        {activeBasemap.kind === 'vector'
+                          ? 'Renderizando mapa vectorial...'
+                          : 'Renderizando teselas...'}
+                      </span>
                     </>
                   ) : (
                     <>
@@ -398,47 +447,126 @@ export const MapSection: React.FC<MapSectionProps> = ({
         </div>
       </div>
 
-      {/* Contenedor del Mapa */}
-      <div className="relative w-full h-[430px] sm:h-[490px] bg-slate-100">
-        {mapEngine === 'google' ? (
-          <Suspense
-            fallback={
-              <div className="w-full h-full flex items-center justify-center bg-slate-100 text-xs text-slate-600 gap-2">
-                <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
-                <span>Cargando visor Google Maps...</span>
-              </div>
-            }
+      {/* Aviso no intrusivo de recuperación automática de mapa base */}
+      {fallbackNotice && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-[11px] text-amber-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Info className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <span>{fallbackNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFallbackNotice(null)}
+            className="text-amber-700 hover:text-amber-900 font-bold px-1"
+            aria-label="Cerrar aviso"
           >
-            <LazyGoogleMapsView
-              apiKey={apiKey}
-              center={center}
-              mapType={mapType}
-              selectedLocality={selectedLocality}
-              terrestrialRoute={terrestrialRoute}
-              onMapClick={handleMapClick}
-              onCoordinatesChange={onCoordinatesChange}
-              onMapLoaded={onMapLoaded}
-              onViewChange={handleViewChange}
-              onApiError={(err) => {
-                console.warn('Google Maps APIProvider error capturado:', err);
-                setGoogleQuotaExceeded(true);
-                setMapEngine('leaflet');
-              }}
-            />
-          </Suspense>
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* Barra contextual de dibujo interactivo cuando hay una herramienta de relieve activa */}
+      {reliefProps && reliefProps.isReliefModuleActive && reliefProps.activeTool !== 'point' && (
+        <div className="bg-sky-50 border-b border-sky-200 px-4 py-2 text-xs text-sky-900 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold">
+              {reliefProps.activeTool === 'profile'
+                ? 'Trazando perfil topográfico:'
+                : reliefProps.activeTool === 'circle'
+                  ? 'Delimitación circular:'
+                  : reliefProps.activeTool === 'rectangle'
+                    ? 'Delimitación rectangular:'
+                    : 'Trazando polígono de estudio:'}
+            </span>
+            <span className="text-sky-800">
+              {reliefProps.activeTool === 'circle'
+                ? 'Haz clic sobre el mapa para fijar el centro del círculo.'
+                : reliefProps.activeTool === 'rectangle'
+                  ? reliefProps.draftVertices.length === 0
+                    ? 'Haz clic en la primera esquina del rectángulo.'
+                    : 'Haz clic en la esquina opuesta para cerrar el rectángulo.'
+                  : `Haz clic para añadir vértices (${reliefProps.draftVertices.length} marcados).`}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {reliefProps.draftVertices.length > 0 && reliefProps.onUndoDraftVertex && (
+              <button
+                type="button"
+                onClick={reliefProps.onUndoDraftVertex}
+                className="px-2 py-1 rounded border border-sky-300 bg-white hover:bg-sky-100 text-sky-800 text-[11px] font-medium flex items-center gap-1"
+              >
+                <Undo2 className="w-3 h-3" />
+                Deshacer
+              </button>
+            )}
+            {((reliefProps.activeTool === 'profile' && reliefProps.draftVertices.length >= 2) ||
+              (reliefProps.activeTool === 'polygon' && reliefProps.draftVertices.length >= 3)) &&
+              reliefProps.onFinishDrawing && (
+                <button
+                  type="button"
+                  onClick={reliefProps.onFinishDrawing}
+                  className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1"
+                >
+                  <Check className="w-3 h-3" />
+                  Finalizar y calcular
+                </button>
+              )}
+            {reliefProps.onCancelDrawing && (
+              <button
+                type="button"
+                onClick={reliefProps.onCancelDrawing}
+                className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-medium"
+              >
+                Cancelar
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Contenedor del Mapa (2D Leaflet o 3D MapLibre GL JS sincronizados) */}
+      <div className="relative w-full h-[430px] sm:h-[490px] bg-slate-100">
+        {reliefProps && reliefProps.isReliefModuleActive && reliefProps.viewMode === '3d' ? (
+          <Terrain3DMap
+            center={center}
+            initialZoom={viewportRef.current.zoom}
+            mapType={mapType}
+            sourceType={reliefProps.sourceType}
+            localDem={reliefProps.localDem}
+            layerConfig={reliefProps.layerConfig}
+            terrain3DConfig={reliefProps.terrain3DConfig}
+            onTerrain3DConfigChange={reliefProps.onTerrain3DConfigChange}
+            activeTool={reliefProps.activeTool}
+            surfaceSelection={reliefProps.surfaceSelection}
+            profileVertices={reliefProps.profileVertices}
+            draftVertices={reliefProps.draftVertices}
+            profileHoverCoord={reliefProps.profileHoverCoord}
+            onMapClick={(coord) => {
+              if (reliefProps.activeTool !== 'point' && reliefProps.onReliefMapClick) {
+                reliefProps.onReliefMapClick(coord);
+              } else {
+                onCoordinatesChange(coord);
+              }
+            }}
+            onViewChange={handleViewChange}
+            onExit3D={() => reliefProps.onViewModeChange('2d')}
+          />
         ) : (
           <LeafletMap
             center={center}
+            initialZoom={Math.round(viewportRef.current.zoom || 11)}
             onCoordinatesChange={onCoordinatesChange}
             selectedLocality={selectedLocality}
             terrestrialRoute={terrestrialRoute}
-            mapType={mapType === 'hybrid' ? 'satellite' : (mapType as 'roadmap' | 'satellite' | 'terrain')}
+            mapType={mapType}
             onViewChange={handleViewChange}
+            onBasemapFallback={handleBasemapFallback}
+            reliefProps={reliefProps}
           />
         )}
 
         {/* Retícula visual central opcional para fijar puntos exactos */}
-        {isCrosshairActive && (
+        {isCrosshairActive && (!reliefProps || reliefProps.viewMode === '2d') && (
           <div className="absolute inset-0 pointer-events-none flex items-center justify-center opacity-40 z-10">
             <div className="relative w-8 h-8">
               <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[1px] bg-red-600"></div>
@@ -448,14 +576,119 @@ export const MapSection: React.FC<MapSectionProps> = ({
           </div>
         )}
 
-        {/* Banner flotante de coordenadas actuales */}
-        <div className="absolute bottom-4 left-4 z-10 bg-slate-900/90 backdrop-blur-xs text-white px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-mono shadow-lg flex items-center space-x-2">
-          <MapPin className="w-3.5 h-3.5 text-emerald-400" />
-          <span>
-            {center.lat >= 0 ? '+' : ''}{center.lat.toFixed(5)}°, {center.lng >= 0 ? '+' : ''}{center.lng.toFixed(5)}°
+        {/* Leyenda dinámica de capa temática de relieve (cuando hay una capa temática activa) */}
+        {reliefProps && reliefProps.layerConfig.activeLayer !== 'none' ? (
+          (() => {
+            const def = getTerrainLayerDefinition(reliefProps.layerConfig.activeLayer);
+            if (!def) return null;
+            const minVal =
+              reliefProps.layerConfig.domainMin !== null
+                ? reliefProps.layerConfig.domainMin
+                : def.defaultDomain[0];
+            const maxVal =
+              reliefProps.layerConfig.domainMax !== null
+                ? reliefProps.layerConfig.domainMax
+                : def.defaultDomain[1];
+            const midVal = (minVal + maxVal) / 2;
+
+            return (
+              <div className="absolute bottom-7 right-3 z-10 bg-white/95 backdrop-blur-xs text-slate-800 px-3 py-2 rounded-lg border border-slate-300 shadow-md hidden sm:block max-w-[230px]">
+                <div className="text-[10px] font-bold text-slate-800 flex items-center justify-between gap-2 mb-1">
+                  <span className="truncate">{def.shortLabel}</span>
+                  {def.unit && <span className="font-mono text-slate-500">{def.unit}</span>}
+                </div>
+                {reliefProps.layerConfig.activeLayer === 'contours' ? (
+                  <div className="space-y-1 text-[10px] text-slate-600">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-block w-6 h-[2px] bg-[#5c3418]" />
+                      <span>
+                        Maestra (cada {reliefProps.layerConfig.contourIntervalM * reliefProps.layerConfig.majorContourMultiple} m)
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="inline-block w-6 h-[1px] bg-[#8b5e34]" />
+                      <span>Secundaria (cada {reliefProps.layerConfig.contourIntervalM} m)</span>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div
+                      className="w-48 h-2.5 rounded-xs border border-slate-400/70"
+                      style={{
+                        background: buildPaletteCssGradient(reliefProps.layerConfig.paletteId),
+                      }}
+                    />
+                    {reliefProps.layerConfig.classificationMode === 'custom_intervals' &&
+                    reliefProps.layerConfig.customBreaks.length >= 2 ? (
+                      <div className="flex justify-between text-[9px] font-mono tabular-nums text-slate-600 mt-0.5 gap-1">
+                        <span>{reliefProps.layerConfig.customBreaks[0]}</span>
+                        <span>
+                          {
+                            reliefProps.layerConfig.customBreaks[
+                              Math.floor(reliefProps.layerConfig.customBreaks.length / 2)
+                            ]
+                          }
+                        </span>
+                        <span>
+                          {
+                            reliefProps.layerConfig.customBreaks[
+                              reliefProps.layerConfig.customBreaks.length - 1
+                            ]
+                          }
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex justify-between text-[9px] font-mono tabular-nums text-slate-600 mt-0.5">
+                        <span>{minVal}</span>
+                        <span>{Number(midVal.toFixed(1))}</span>
+                        <span>{maxVal}</span>
+                      </div>
+                    )}
+                    {reliefProps.layerConfig.activeLayer === 'aspect' && (
+                      <div className="flex justify-between text-[8px] font-mono text-slate-500 mt-0.5">
+                        <span>N</span>
+                        <span>E</span>
+                        <span>S</span>
+                        <span>O</span>
+                        <span>N</span>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            );
+          })()
+        ) : (
+          /* Leyenda de Rampa Hipsométrica (visible en modo Topográfico sin capa temática) */
+          activeBasemap.kind === 'hypsometric' && (
+            <div className="absolute bottom-7 right-3 z-10 bg-white/92 backdrop-blur-xs text-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-300 shadow-md hidden sm:block">
+              <div className="text-[10px] font-semibold text-slate-700 mb-1">
+                Rampa hipsométrica (m s.n.m.)
+              </div>
+              <div
+                className="w-44 h-2.5 rounded-xs border border-slate-400/70"
+                style={{ background: HYPSOMETRIC_CSS_GRADIENT }}
+              />
+              <div className="flex justify-between text-[9px] font-mono text-slate-600 mt-0.5">
+                <span>0</span>
+                <span>1,300</span>
+                <span>2,600</span>
+                <span>4,000+</span>
+              </div>
+            </div>
+          )
+        )}
+
+        {/* Banner flotante de coordenadas actuales y mapa base activo */}
+        <div className="absolute bottom-4 left-4 z-10 bg-slate-900/90 backdrop-blur-xs text-white px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-mono shadow-lg flex items-center space-x-2 max-w-[calc(100%-2rem)]">
+          <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span className="whitespace-nowrap">
+            {center.lat >= 0 ? '+' : ''}
+            {center.lat.toFixed(5)}°, {center.lng >= 0 ? '+' : ''}
+            {center.lng.toFixed(5)}°
           </span>
-          <span className="text-[10px] text-slate-400 border-l border-slate-700 pl-2">
-            {mapEngine === 'google' ? 'Google Maps' : 'Cartografía Satelital / Abierta'}
+          <span className="text-[10px] text-slate-300 border-l border-slate-700 pl-2 font-sans truncate">
+            {activeBasemap.description}
           </span>
         </div>
 
@@ -467,9 +700,15 @@ export const MapSection: React.FC<MapSectionProps> = ({
               <span>Ruta Terrestre: {terrestrialRoute.destinationName}</span>
             </div>
             <div className="mt-1.5 text-[11px] text-emerald-100 flex flex-wrap items-center gap-3 font-mono">
-              <span>Carretera: <strong>{terrestrialRoute.distanceKm} km</strong></span>
-              <span>Tiempo: <strong>{terrestrialRoute.durationText}</strong></span>
-              <span>Sinuosidad: <strong>{terrestrialRoute.sinuosityFactor}x</strong></span>
+              <span>
+                Carretera: <strong>{terrestrialRoute.distanceKm} km</strong>
+              </span>
+              <span>
+                Tiempo: <strong>{terrestrialRoute.durationText}</strong>
+              </span>
+              <span>
+                Sinuosidad: <strong>{terrestrialRoute.sinuosityFactor}x</strong>
+              </span>
             </div>
             {terrestrialRoute.summaryRoads && (
               <div className="mt-1 text-[10px] text-emerald-200/80 truncate">
@@ -492,7 +731,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
           </div>
         )}
 
-        {/* Banner flotante de vector geodésico (si no hay ruta terrestre activa para esa localidad) */}
+        {/* Banner flotante de vector geodésico */}
         {selectedLocality && (!terrestrialRoute || terrestrialRoute.destinationId !== selectedLocality.id) && (
           <div className="absolute top-4 left-4 z-10 bg-indigo-900/90 backdrop-blur-xs text-white px-3 py-2 rounded-lg border border-indigo-700 text-xs shadow-lg max-w-xs">
             <div className="flex items-center space-x-1.5 font-bold text-indigo-200">
@@ -501,7 +740,9 @@ export const MapSection: React.FC<MapSectionProps> = ({
             </div>
             <div className="mt-1 text-[11px] text-indigo-100 flex justify-between gap-4 font-mono">
               <span>Dist: {selectedLocality.distanceKm.toFixed(2)} km</span>
-              <span>Rumbo: {selectedLocality.bearingDeg.toFixed(1)}° ({selectedLocality.bearingQuadrant})</span>
+              <span>
+                Rumbo: {selectedLocality.bearingDeg.toFixed(1)}° ({selectedLocality.bearingQuadrant})
+              </span>
             </div>
           </div>
         )}

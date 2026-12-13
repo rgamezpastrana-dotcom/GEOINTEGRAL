@@ -56,7 +56,7 @@ export const ElevationPanel: React.FC<ElevationPanelProps> = ({ elevation }) => 
       <div className="mt-2 text-[11px] text-slate-400 flex items-center justify-between">
         <span className="flex items-center gap-1">
           <TrendingUp className="w-3.5 h-3.5 text-slate-400" />
-          Fuente: {elevation.source === 'google' ? 'Google Maps Elevation API' : 'MDE SRTM / Copernicus'}
+          Fuente: MDE SRTM / Copernicus (Open-Meteo)
         </span>
         {elevation.resolutionMeters && (
           <span>Res: ~{elevation.resolutionMeters}m</span>
