@@ -1,0 +1,59 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened primitive helpers
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Validation blueprint for VisitStats entity
+    function isValidVisitStats(data) {
+      return data.keys().hasAll(['count', 'updatedAt'])
+        && data.keys().hasOnly(['count', 'updatedAt'])
+        && data.count is int
+        && data.count >= 1
+        && data.updatedAt is timestamp;
+    }
+
+    match /site_stats/{statId} {
+      // Only the singleton 'visits' document can be read; listing is strictly denied
+      allow get: if isValidId(statId) && statId == 'visits';
+      allow list: if false;
+
+      // Initial creation must start strictly at count == 1 with server timestamp
+      allow create: if isValidId(statId)
+        && statId == 'visits'
+        && isValidVisitStats(incoming())
+        && incoming().count == 1
+        && incoming().updatedAt == request.time;
+
+      // Action-based update: strict atomic +1 increment only, server timestamp enforced
+      allow update: if isValidId(statId)
+        && statId == 'visits'
+        && isValidVisitStats(incoming())
+        && (
+          // Action: IncrementVisit
+          incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt'])
+          && existing().count is int
+          && incoming().count == existing().count + 1
+          && incoming().updatedAt == request.time
+        );
+
+      // Counter document cannot be deleted from client
+      allow delete: if false;
+    }
+  }
+}

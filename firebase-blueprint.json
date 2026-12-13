@@ -1,0 +1,29 @@
+{
+  "entities": {
+    "VisitStats": {
+      "title": "VisitStats",
+      "description": "Contador global persistente de visitas de la aplicación geográfica.",
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "description": "Número total acumulado de visitas registradas (entero positivo, incremento estricto de +1)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Marca de tiempo del servidor de la última visita registrada."
+        }
+      },
+      "required": ["count", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/site_stats/{statId}": {
+      "schema": {
+        "$ref": "#/entities/VisitStats"
+      },
+      "description": "Documento singleton 'visits' que almacena el marcador global de visitas de la plataforma."
+    }
+  }
+}
