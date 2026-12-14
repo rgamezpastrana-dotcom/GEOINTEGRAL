@@ -586,6 +586,9 @@ export default function App() {
           <ClimateModule
             report={report}
             onOpenModule={setActiveModule}
+            activeBasemap={activeBasemap}
+            getMapViewport={getMapViewport}
+            selectedLocality={selectedLocality}
           />
         )}
 
