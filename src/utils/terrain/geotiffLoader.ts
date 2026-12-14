@@ -1,4 +1,11 @@
-import { fromArrayBuffer, fromBlob, fromUrl, type GeoTIFF, type GeoTIFFImage } from 'geotiff';
+import {
+  fromArrayBuffer,
+  fromBlob,
+  fromUrl,
+  getDecoder,
+  type GeoTIFF,
+  type GeoTIFFImage,
+} from 'geotiff';
 import proj4 from 'proj4';
 import type { Coordinates } from '../../types';
 import type { GeoBounds, TerrainSourceMetadata } from '../../types/terrain';
@@ -145,6 +152,250 @@ function wrapGeoTiffException(
     reason: `No fue posible procesar el archivo GeoTIFF/COG: ${detail}`,
     technicalDetail: detail,
   });
+}
+
+async function buildDecoderForImage(targetImage: GeoTIFFImage) {
+  const fd = targetImage.fileDirectory as unknown as {
+    hasTag: (tag: string) => boolean;
+    getValue: (tag: string) => unknown;
+    loadValue: (tag: string) => Promise<unknown>;
+  };
+  const compression = Number(fd.getValue('Compression') || 1);
+  const isTiled = !fd.hasTag('StripOffsets');
+  const params: Record<string, unknown> = {
+    tileWidth: isTiled ? await fd.loadValue('TileWidth') : await fd.loadValue('ImageWidth'),
+    tileHeight: isTiled
+      ? await fd.loadValue('TileLength')
+      : (await fd.loadValue('RowsPerStrip')) || (await fd.loadValue('ImageLength')),
+    planarConfiguration: await fd.loadValue('PlanarConfiguration'),
+    bitsPerSample: await fd.loadValue('BitsPerSample'),
+    predictor: (await fd.loadValue('Predictor')) || 1,
+  };
+  if (compression === 7) {
+    params.JPEGTables = await fd.loadValue('JPEGTables');
+  } else if (compression === 34887) {
+    params.LercParameters = await fd.loadValue('LercParameters');
+  } else if (compression === 50001) {
+    params.samplesPerPixel = Number(await fd.loadValue('SamplesPerPixel')) || 4;
+  }
+  return getDecoder(compression, params as never);
+}
+
+/**
+ * Lee una ventana nativa [c0, r0, c1, r1) tesela por tesela / tira por tira
+ * comprobando estrictamente los límites de DataView en cada píxel.
+ * Recupera el 100% de los píxeles válidos incluso si un GeoTIFF real de GDAL/GeoServer/INEGI
+ * contiene tiras/teselas dispersas, vacías o parcialmente truncadas en los bordes (marcándolas como NaN).
+ */
+async function readWindowTileByTileSafe(
+  targetImage: GeoTIFFImage,
+  windowRect: [number, number, number, number],
+  noDataValue: number | null,
+  verticalUnitToMeters: number,
+  resourceLabel: string
+): Promise<Float32Array> {
+  const [c0, r0, c1, r1] = windowRect;
+  const winW = c1 - c0;
+  const winH = r1 - r0;
+  const out = new Float32Array(winW * winH);
+  out.fill(Number.NaN);
+
+  const imgW = targetImage.getWidth();
+  const imgH = targetImage.getHeight();
+  const tileW = targetImage.getTileWidth();
+  const tileH = targetImage.getTileHeight();
+  if (tileW <= 0 || tileH <= 0) {
+    throw new TerrainDiagnosticError({
+      url: resourceLabel,
+      source: SOURCE_LABEL,
+      format: FORMAT_LABEL,
+      stage: 'raster_read',
+      reason: `Dimensiones de bloque/tira GeoTIFF inválidas (${tileW}×${tileH}).`,
+    });
+  }
+
+  const bytesPerPixel = targetImage.getBytesPerPixel();
+  const sampleByteSize = targetImage.getSampleByteSize(0);
+  const reader = targetImage.getReaderForSample(0);
+  const littleEndian = Boolean((targetImage as unknown as { littleEndian?: boolean }).littleEndian);
+  const decoder = await buildDecoderForImage(targetImage);
+
+  const minXTile = Math.max(0, Math.floor(c0 / tileW));
+  const maxXTile = Math.min(Math.ceil(imgW / tileW), Math.ceil(c1 / tileW));
+  const minYTile = Math.max(0, Math.floor(r0 / tileH));
+  const maxYTile = Math.min(Math.ceil(imgH / tileH), Math.ceil(r1 / tileH));
+
+  const tileCoords: Array<{ tx: number; ty: number }> = [];
+  for (let ty = minYTile; ty < maxYTile; ty++) {
+    for (let tx = minXTile; tx < maxXTile; tx++) {
+      tileCoords.push({ tx, ty });
+    }
+  }
+
+  let anyTileSucceeded = false;
+  let lastTileError: unknown = null;
+  const BATCH_SIZE = 8;
+
+  for (let i = 0; i < tileCoords.length; i += BATCH_SIZE) {
+    const batch = tileCoords.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async ({ tx, ty }) => {
+        try {
+          const tile = await targetImage.getTileOrStrip(tx, ty, 0, decoder);
+          const buffer = tile?.data;
+          if (!buffer || buffer.byteLength < sampleByteSize) return;
+
+          const dataView = new DataView(buffer);
+          const blockH = targetImage.getBlockHeight(ty);
+          const firstLine = ty * tileH;
+          const firstCol = tx * tileW;
+          const lastLine = firstLine + blockH;
+          const lastCol = firstCol + tileW;
+
+          const yStart = Math.max(0, r0 - firstLine);
+          const yEnd = Math.min(blockH, blockH - (lastLine - r1), imgH - firstLine);
+          const xStart = Math.max(0, c0 - firstCol);
+          const xEnd = Math.min(tileW, tileW - (lastCol - c1), imgW - firstCol);
+
+          anyTileSucceeded = true;
+          for (let y = yStart; y < yEnd; y++) {
+            const dstRowBase = (y + firstLine - r0) * winW;
+            const srcRowBase = y * tileW;
+            for (let x = xStart; x < xEnd; x++) {
+              const byteOffset = (srcRowBase + x) * bytesPerPixel;
+              if (byteOffset < 0 || byteOffset + sampleByteSize > dataView.byteLength) {
+                continue; // Dejar como NaN en lugar de lanzar DataView RangeError
+              }
+              const raw = Number(reader.call(dataView, byteOffset, littleEndian));
+              if (!Number.isFinite(raw)) continue;
+              if (noDataValue !== null && Math.abs(raw - noDataValue) < 1e-4) continue;
+              const zMeters = raw * verticalUnitToMeters;
+              if (isValidElevation(zMeters, null)) {
+                out[dstRowBase + (x + firstCol - c0)] = zMeters;
+              }
+            }
+          }
+        } catch (err) {
+          lastTileError = err;
+        }
+      })
+    );
+  }
+
+  if (!anyTileSucceeded && lastTileError) {
+    throw wrapGeoTiffException(lastTileError, resourceLabel, 'raster_read');
+  }
+
+  return out;
+}
+
+/**
+ * Lee una vista previa escalada (outW × outH) sobre una ventana [c0, r0, c1, r1)
+ * decodificando únicamente las teselas/tiras tocadas por las muestras solicitadas,
+ * en lotes controlados y con verificación estricta de límites DataView.
+ * Evita reservar cientos de MB en GeoTIFFs grandes sin overviews internos.
+ */
+async function readScaledPreviewViaTilesSafe(
+  targetImage: GeoTIFFImage,
+  windowRect: [number, number, number, number],
+  outW: number,
+  outH: number,
+  noDataValue: number | null,
+  verticalUnitToMeters: number,
+  resourceLabel: string
+): Promise<Float32Array> {
+  const [c0, r0, c1, r1] = windowRect;
+  const srcW = c1 - c0;
+  const srcH = r1 - r0;
+  const out = new Float32Array(outW * outH);
+  out.fill(Number.NaN);
+
+  const imgW = targetImage.getWidth();
+  const imgH = targetImage.getHeight();
+  const tileW = targetImage.getTileWidth();
+  const tileH = targetImage.getTileHeight();
+  if (tileW <= 0 || tileH <= 0) {
+    throw new TerrainDiagnosticError({
+      url: resourceLabel,
+      source: SOURCE_LABEL,
+      format: FORMAT_LABEL,
+      stage: 'raster_read',
+      reason: `Dimensiones de bloque/tira GeoTIFF inválidas (${tileW}×${tileH}).`,
+    });
+  }
+
+  const bytesPerPixel = targetImage.getBytesPerPixel();
+  const sampleByteSize = targetImage.getSampleByteSize(0);
+  const reader = targetImage.getReaderForSample(0);
+  const littleEndian = Boolean((targetImage as unknown as { littleEndian?: boolean }).littleEndian);
+  const decoder = await buildDecoderForImage(targetImage);
+
+  // Agrupar cada píxel de salida (oy, ox) por el índice de tesela/tira (tx, ty) que necesita
+  const tileBuckets = new Map<
+    string,
+    { tx: number; ty: number; samples: Array<{ outIdx: number; lx: number; ly: number }> }
+  >();
+
+  for (let oy = 0; oy < outH; oy++) {
+    const sy = Math.min(imgH - 1, Math.max(0, Math.floor(r0 + ((oy + 0.5) / outH) * srcH)));
+    const ty = Math.floor(sy / tileH);
+    const ly = sy - ty * tileH;
+    for (let ox = 0; ox < outW; ox++) {
+      const sx = Math.min(imgW - 1, Math.max(0, Math.floor(c0 + ((ox + 0.5) / outW) * srcW)));
+      const tx = Math.floor(sx / tileW);
+      const lx = sx - tx * tileW;
+      const key = `${tx},${ty}`;
+      let bucket = tileBuckets.get(key);
+      if (!bucket) {
+        bucket = { tx, ty, samples: [] };
+        tileBuckets.set(key, bucket);
+      }
+      bucket.samples.push({ outIdx: oy * outW + ox, lx, ly });
+    }
+  }
+
+  const buckets = Array.from(tileBuckets.values());
+  let anyTileSucceeded = false;
+  let lastTileError: unknown = null;
+  const BATCH_SIZE = 8;
+
+  for (let i = 0; i < buckets.length; i += BATCH_SIZE) {
+    const batch = buckets.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (bucket) => {
+        try {
+          const tile = await targetImage.getTileOrStrip(bucket.tx, bucket.ty, 0, decoder);
+          const buffer = tile?.data;
+          if (!buffer || buffer.byteLength < sampleByteSize) return;
+          const dataView = new DataView(buffer);
+          anyTileSucceeded = true;
+
+          for (let s = 0; s < bucket.samples.length; s++) {
+            const { outIdx, lx, ly } = bucket.samples[s];
+            const byteOffset = (ly * tileW + lx) * bytesPerPixel;
+            if (byteOffset < 0 || byteOffset + sampleByteSize > dataView.byteLength) {
+              continue;
+            }
+            const raw = Number(reader.call(dataView, byteOffset, littleEndian));
+            if (!Number.isFinite(raw)) continue;
+            if (noDataValue !== null && Math.abs(raw - noDataValue) < 1e-4) continue;
+            const zMeters = raw * verticalUnitToMeters;
+            if (isValidElevation(zMeters, null)) {
+              out[outIdx] = zMeters;
+            }
+          }
+        } catch (err) {
+          lastTileError = err;
+        }
+      })
+    );
+  }
+
+  if (!anyTileSucceeded && lastTileError) {
+    throw wrapGeoTiffException(lastTileError, resourceLabel, 'raster_read');
+  }
+
+  return out;
 }
 
 async function openValidatedGeoTiff(
@@ -574,10 +825,38 @@ export async function loadLocalGeoTiff(
         totalNativePixels
       );
     } catch (err) {
-      throw wrapGeoTiffException(err, resourceLabel, 'raster_read');
+      if (isDataViewRangeError(err)) {
+        fullElevations = await readWindowTileByTileSafe(
+          image,
+          [0, 0, nativeWidth, nativeHeight],
+          noDataValue,
+          verticalUnitToMeters,
+          resourceLabel
+        );
+        onProgress?.(80);
+      } else {
+        throw wrapGeoTiffException(err, resourceLabel, 'raster_read');
+      }
     }
   } else {
     onProgress?.(80);
+  }
+
+  // Detectar overviews internos del GeoTIFF (IFD > 0) para vistas previas y curvas rápidas sin saturar memoria
+  const overviewImages: Array<{ img: GeoTIFFImage; width: number; height: number }> = [];
+  try {
+    const imgCount = await tiff.getImageCount();
+    for (let idx = 1; idx < Math.min(imgCount, 8); idx++) {
+      const ov = await tiff.getImage(idx);
+      const ovW = ov.getWidth();
+      const ovH = ov.getHeight();
+      if (ovW >= 16 && ovH >= 16 && ovW < nativeWidth && ovH < nativeHeight) {
+        overviewImages.push({ img: ov, width: ovW, height: ovH });
+      }
+    }
+    overviewImages.sort((a, b) => a.width * a.height - b.width * b.height);
+  } catch {
+    // Si no existen overviews o el IFD secundario no aplica, continuar con el nivel nativo
   }
 
   const nativeCellX = (maxX - minX) / nativeWidth;
@@ -646,6 +925,16 @@ export async function loadLocalGeoTiff(
       const data = normalizeBandToMeters(rasters[0] as ArrayLike<number>, winW * winH);
       return { data, winW, winH };
     } catch (err) {
+      if (isDataViewRangeError(err)) {
+        const data = await readWindowTileByTileSafe(
+          image,
+          [sc0, sr0, sc1, sr1],
+          noDataValue,
+          verticalUnitToMeters,
+          resourceLabel
+        );
+        return { data, winW, winH };
+      }
       throw wrapGeoTiffException(err, resourceLabel, 'raster_read');
     }
   };
@@ -795,35 +1084,83 @@ export async function loadLocalGeoTiff(
     const haloC1 = Math.min(nativeWidth, colEnd + 1);
     const haloR1 = Math.min(nativeHeight, rowEnd + 1);
 
-    // En modo vista previa visual sobre un GeoTIFF enorme, leer vista escalada explícitamente solo para render de pantalla
+    // En modo vista previa visual / curvas sobre un área extensa, usar memoria si existe,
+    // overview interno del GeoTIFF o lectura segura tesela por tesela (nunca fallar por DataView)
     if (nativePixelCount > maxPixels && options.allowVisualPreviewScale) {
       const scale = Math.sqrt(maxPixels / nativePixelCount);
       const outW = Math.max(8, Math.floor(nativeRegionW * scale));
       const outH = Math.max(8, Math.floor(nativeRegionH * scale));
-      let previewBand: Float32Array;
-      try {
-        const rasters = await image.readRasters({
-          window: [colStart, rowStart, colEnd, rowEnd],
-          width: outW,
-          height: outH,
-          samples: [0],
-          interleave: false,
-        });
-        previewBand = normalizeBandToMeters(rasters[0] as ArrayLike<number>, outW * outH);
-      } catch (err) {
-        throw wrapGeoTiffException(err, resourceLabel, 'raster_read');
-      }
-
       const pw = outW + 2;
       const ph = outH + 2;
       const paddedElevations = new Float32Array(pw * ph);
       paddedElevations.fill(Number.NaN);
-      for (let y = 0; y < outH; y++) {
-        paddedElevations.set(previewBand.subarray(y * outW, (y + 1) * outW), (y + 1) * pw + 1);
-      }
 
       const dLat = (north - south) / outH;
       const dLng = (east - west) / outW;
+
+      if (fullElevations) {
+        // Muestreo directo desde el ráster nativo ya decodificado en memoria (instantáneo y exacto en cualquier CRS)
+        for (let py = 0; py < ph; py++) {
+          const lat = north - (py - 0.5) * dLat;
+          for (let px = 0; px < pw; px++) {
+            const lng = west + (px - 0.5) * dLng;
+            paddedElevations[py * pw + px] = sampleBilinearFromWindow(
+              lat,
+              lng,
+              fullElevations,
+              0,
+              0,
+              nativeWidth,
+              nativeHeight
+            );
+          }
+        }
+      } else {
+        // Archivo grande en modo ventana bajo demanda: buscar overview interno adecuado o leer teselas seguras
+        const chosenOverview = overviewImages.find((ov) => {
+          const ovRegionW = Math.max(1, Math.round((nativeRegionW / nativeWidth) * ov.width));
+          const ovRegionH = Math.max(1, Math.round((nativeRegionH / nativeHeight) * ov.height));
+          return ovRegionW >= outW && ovRegionH >= outH;
+        });
+
+        let previewBand: Float32Array;
+        if (chosenOverview) {
+          const ovC0 = Math.max(0, Math.floor((colStart / nativeWidth) * chosenOverview.width));
+          const ovR0 = Math.max(0, Math.floor((rowStart / nativeHeight) * chosenOverview.height));
+          const ovC1 = Math.min(
+            chosenOverview.width,
+            Math.max(ovC0 + 1, Math.ceil((colEnd / nativeWidth) * chosenOverview.width))
+          );
+          const ovR1 = Math.min(
+            chosenOverview.height,
+            Math.max(ovR0 + 1, Math.ceil((rowEnd / nativeHeight) * chosenOverview.height))
+          );
+          previewBand = await readScaledPreviewViaTilesSafe(
+            chosenOverview.img,
+            [ovC0, ovR0, ovC1, ovR1],
+            outW,
+            outH,
+            noDataValue,
+            verticalUnitToMeters,
+            resourceLabel
+          );
+        } else {
+          previewBand = await readScaledPreviewViaTilesSafe(
+            image,
+            [colStart, rowStart, colEnd, rowEnd],
+            outW,
+            outH,
+            noDataValue,
+            verticalUnitToMeters,
+            resourceLabel
+          );
+        }
+
+        for (let y = 0; y < outH; y++) {
+          paddedElevations.set(previewBand.subarray(y * outW, (y + 1) * outW), (y + 1) * pw + 1);
+        }
+      }
+
       const dxPerRowM = new Float32Array(outH);
       const dyPerRowM = new Float32Array(outH);
       let resAccum = 0;

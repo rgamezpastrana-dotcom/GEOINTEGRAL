@@ -72,6 +72,35 @@ export async function queryPointMorphometry(
   const dms = getFullDMS(coordinates.lat, coordinates.lng);
   const utm = toUTM(coordinates.lat, coordinates.lng);
 
+  if (sourceType === 'local-geotiff' && !localDem) {
+    return {
+      status: 'nodata',
+      coordinates,
+      dms,
+      utm,
+      elevationM: null,
+      slopeDeg: null,
+      slopePct: null,
+      slopeClass: 'Sin GeoTIFF cargado',
+      aspectDeg: null,
+      aspectCompass: 'Sin datos',
+      tri: null,
+      triClass: 'Sin datos',
+      tpi: null,
+      tpiClass: 'Sin datos',
+      curvatureGeneral: null,
+      curvatureProfile: null,
+      curvaturePlan: null,
+      curvatureClass: 'Sin datos',
+      sourceName: 'GeoTIFF / COG Local (sin archivo cargado)',
+      crsLabel: 'N/D',
+      spatialResolutionM: 0,
+      verticalAccuracyNote: 'Importe un archivo GeoTIFF/COG local o seleccione AWS Terrain Tiles.',
+      errorMessage:
+        'Aún no se ha cargado un archivo GeoTIFF/COG local. Importe un MDE (.tif/.tiff) o cambie la fuente a AWS Terrain Tiles (Mapzen Terrarium).',
+    };
+  }
+
   const meta =
     sourceType === 'local-geotiff' && localDem
       ? localDem.metadata
@@ -79,8 +108,8 @@ export async function queryPointMorphometry(
 
   try {
     const sample =
-      sourceType === 'local-geotiff' && localDem
-        ? await localDem.samplePoint3x3(coordinates.lat, coordinates.lng)
+      sourceType === 'local-geotiff'
+        ? await localDem!.samplePoint3x3(coordinates.lat, coordinates.lng)
         : await sampleTerrariumPoint3x3(coordinates.lat, coordinates.lng, preferredZoom, signal);
 
     if (!sample || !Number.isFinite(sample.z[4])) {
@@ -205,9 +234,15 @@ export async function runSurfaceAnalysis(
 
   onProgress?.(5);
 
+  if (sourceType === 'local-geotiff' && !localDem) {
+    throw new Error(
+      'Importe primero un archivo GeoTIFF/COG local o seleccione la fuente AWS Terrain Tiles (Mapzen Terrarium).'
+    );
+  }
+
   const region =
-    sourceType === 'local-geotiff' && localDem
-      ? await localDem.extractRegionPadded(selection.bounds, MAX_SURFACE_PIXELS)
+    sourceType === 'local-geotiff'
+      ? await localDem!.extractRegionPadded(selection.bounds, MAX_SURFACE_PIXELS)
       : await extractTerrariumRegionPadded(
           selection.bounds,
           MAX_SURFACE_PIXELS,
@@ -270,7 +305,12 @@ export async function runTopographicProfile(
   let cellSizeMeters: number;
   let zoomUsed = 13;
 
-  if (sourceType === 'local-geotiff' && localDem) {
+  if (sourceType === 'local-geotiff') {
+    if (!localDem) {
+      throw new Error(
+        'Importe primero un archivo GeoTIFF/COG local o seleccione la fuente AWS Terrain Tiles (Mapzen Terrarium).'
+      );
+    }
     const res = await localDem.sampleProfile(vertices, 240);
     sampleCoords = res.sampleCoords;
     sampleElevations = res.sampleElevations;
@@ -317,10 +357,12 @@ export async function extractContoursForBounds(
   localDem: LocalDemDataset | null,
   signal?: AbortSignal
 ): Promise<ContourPolyline[]> {
+  if (sourceType === 'local-geotiff' && !localDem) return [];
+
   // Malla moderada (~160×160 = 25,600 celdas) para curvas vectoriales fluidas e inmediatas
   const region =
-    sourceType === 'local-geotiff' && localDem
-      ? await localDem.extractRegionPadded(bounds, 26_000, { allowVisualPreviewScale: true })
+    sourceType === 'local-geotiff'
+      ? await localDem!.extractRegionPadded(bounds, 26_000, { allowVisualPreviewScale: true })
       : await extractTerrariumRegionPadded(bounds, 26_000, 13, undefined, signal);
 
   if (!region || signal?.aborted) return [];

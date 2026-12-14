@@ -668,8 +668,9 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       return;
     }
 
-    if (reliefProps.sourceType === 'local-geotiff' && reliefProps.localDem) {
+    if (reliefProps.sourceType === 'local-geotiff') {
       removeThematic();
+      if (!reliefProps.localDem) return;
       const ac = new AbortController();
       void (async () => {
         try {

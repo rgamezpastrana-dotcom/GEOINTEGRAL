@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -26,7 +26,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import type { Coordinates } from '../../types';
+import type { Coordinates, OpenBasemapId } from '../../types';
 import type {
   ElevationSourceType,
   PointMorphometryResult,
@@ -42,7 +42,7 @@ import type {
   TerrainSourceMetadata,
   TopographicProfileResult,
 } from '../../types/terrain';
-import type { MapViewportSnapshot } from '../../utils/exportMapPng';
+import type { ExportPngDpi, MapViewportSnapshot } from '../../utils/exportMapPng';
 import type { LocalDemDataset } from '../../utils/terrain/geotiffLoader';
 import {
   buildPaletteCssGradient,
@@ -57,6 +57,7 @@ import {
   exportProfileChartPng,
   exportProfileCsv,
   exportProfileReportPdf,
+  exportReliefMapToPng300Dpi,
   exportSurfaceRasterToGeoTiff,
   exportSurfaceReportPdf,
   exportSurfaceStatsCsv,
@@ -74,6 +75,7 @@ type ReliefSubTab = 'layers' | 'point' | 'surface' | 'profile' | 'methodology';
 interface ReliefModuleProps {
   coordinates: Coordinates;
   viewport: MapViewportSnapshot;
+  mapType: OpenBasemapId;
   sourceType: ElevationSourceType;
   onSourceTypeChange: (source: ElevationSourceType) => void;
   sourceMetadata: TerrainSourceMetadata;
@@ -123,6 +125,7 @@ const fmt = (val: number | null | undefined, digits = 2, suffix = ''): string =>
 export const ReliefModule: React.FC<ReliefModuleProps> = ({
   coordinates,
   viewport,
+  mapType,
   sourceType,
   onSourceTypeChange,
   sourceMetadata,
@@ -170,13 +173,39 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
   );
   const [isExportingContours, setIsExportingContours] = useState(false);
   const [isExportingGeoTiff, setIsExportingGeoTiff] = useState(false);
+  const [isExportingSurfacePdf, setIsExportingSurfacePdf] = useState(false);
+  const [isExportingPng, setIsExportingPng] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [pngExportLayer, setPngExportLayer] = useState<Exclude<TerrainLayerId, 'none'>>(
+    layerConfig.activeLayer !== 'none' ? layerConfig.activeLayer : 'elevation'
+  );
+  const [pngIncludeBasemap, setPngIncludeBasemap] = useState(true);
+  const [pngShowGrid, setPngShowGrid] = useState(true);
+  const [pngGridFormat, setPngGridFormat] = useState<'dms' | 'dd'>('dms');
+  const [pngShowCompass, setPngShowCompass] = useState(true);
+  const [pngShowScaleMetadata, setPngShowScaleMetadata] = useState(true);
+  const [pngIncludeOverlays, setPngIncludeOverlays] = useState(true);
+  const [pngExtentMode, setPngExtentMode] = useState<'viewport' | 'local-dem'>('viewport');
+  const [pngDpi, setPngDpi] = useState<ExportPngDpi>(300);
 
   const geoTiffFileRef = useRef<HTMLInputElement | null>(null);
   const vectorFileRef = useRef<HTMLInputElement | null>(null);
+  const pngExportSectionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (layerConfig.activeLayer !== 'none') {
+      setPngExportLayer(layerConfig.activeLayer);
+    }
+  }, [layerConfig.activeLayer]);
 
   const activeLayerDef = useMemo(
     () => getTerrainLayerDefinition(layerConfig.activeLayer),
     [layerConfig.activeLayer]
+  );
+
+  const pngExportLayerDef = useMemo(
+    () => getTerrainLayerDefinition(pngExportLayer),
+    [pngExportLayer]
   );
 
   const handleApplyBreaks = () => {
@@ -195,6 +224,7 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
 
   const handleExportContours = async () => {
     setIsExportingContours(true);
+    setExportError(null);
     try {
       const contours = await extractContoursForBounds(
         viewport.bounds,
@@ -209,7 +239,17 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
           sourceMetadata.name,
           layerConfig.contourIntervalM
         );
+      } else {
+        setExportError(
+          'No se encontraron curvas de nivel válidas dentro del encuadre visible actual para la equidistancia seleccionada.'
+        );
       }
+    } catch (err) {
+      setExportError(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible exportar las curvas de nivel GeoJSON.'
+      );
     } finally {
       setIsExportingContours(false);
     }
@@ -218,11 +258,99 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
   const handleExportSurfaceGeoTiff = async () => {
     if (!surfaceResult?.rasterSnapshot) return;
     setIsExportingGeoTiff(true);
+    setExportError(null);
     try {
       await exportSurfaceRasterToGeoTiff(surfaceResult.rasterSnapshot);
+    } catch (err) {
+      setExportError(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible exportar el archivo GeoTIFF.'
+      );
     } finally {
       setIsExportingGeoTiff(false);
     }
+  };
+
+  const handleExportSurfacePdf = async () => {
+    if (!surfaceResult || surfaceResult.status !== 'success') return;
+    setIsExportingSurfacePdf(true);
+    setExportError(null);
+    try {
+      await exportSurfaceReportPdf(surfaceResult, {
+        surfaceSelection,
+        mapType,
+        sourceType,
+        localDem,
+        layerConfig,
+      });
+    } catch (err) {
+      setExportError(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible generar el reporte PDF del análisis de superficie.'
+      );
+    } finally {
+      setIsExportingSurfacePdf(false);
+    }
+  };
+
+  const handleExportThematicPng300Dpi = async () => {
+    setIsExportingPng(true);
+    setExportError(null);
+    try {
+      const targetDef = getTerrainLayerDefinition(pngExportLayer);
+      const exportConfig: TerrainLayerConfig =
+        layerConfig.activeLayer === pngExportLayer
+          ? layerConfig
+          : {
+              ...layerConfig,
+              activeLayer: pngExportLayer,
+              paletteId: targetDef?.defaultPalette ?? layerConfig.paletteId,
+              classificationMode: 'continuous',
+              customBreaks: targetDef?.defaultBreaks ?? layerConfig.customBreaks,
+              domainMin: targetDef?.defaultDomain[0] ?? null,
+              domainMax: targetDef?.defaultDomain[1] ?? null,
+            };
+
+      await exportReliefMapToPng300Dpi({
+        viewport,
+        selectedPoint: coordinates,
+        mapType,
+        sourceType,
+        localDem,
+        layerConfig: exportConfig,
+        surfaceSelection,
+        profileVertices,
+        showGrid: pngShowGrid,
+        showCompassRose: pngShowCompass,
+        showScaleAndMetadata: pngShowScaleMetadata,
+        gridFormat: pngGridFormat,
+        includeBasemap: pngIncludeBasemap,
+        extentMode:
+          sourceType === 'local-geotiff' && localDem ? pngExtentMode : 'viewport',
+        includeStudyOverlays: pngIncludeOverlays,
+        dpi: pngDpi,
+      });
+    } catch (err) {
+      setExportError(
+        err instanceof Error
+          ? err.message
+          : `No fue posible generar la imagen PNG de ${pngDpi} DPI para la capa temática seleccionada.`
+      );
+    } finally {
+      setIsExportingPng(false);
+    }
+  };
+
+  const handleJumpToPngExport = () => {
+    setSubTab('layers');
+    window.setTimeout(() => {
+      pngExportSectionRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 60);
   };
 
   const subTabs: Array<{
@@ -239,6 +367,23 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
 
   return (
     <section className="space-y-4">
+      {exportError && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-4 py-2.5 text-xs flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span className="break-words">{exportError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportError(null)}
+            className="text-rose-700 hover:text-rose-950 font-bold shrink-0 px-1"
+            aria-label="Cerrar aviso de exportación"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {/* Cabecera compacta del módulo + sub-navegación */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -257,7 +402,16 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={handleJumpToPngExport}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition"
+              title="Descargar lámina cartográfica PNG a 300 o 600 DPI de cualquier capa temática de relieve"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
+              <span>PNG {pngDpi} DPI</span>
+            </button>
             <button
               type="button"
               onClick={() => onViewModeChange(viewMode === '2d' ? '3d' : '2d')}
@@ -882,6 +1036,228 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                 </div>
               )}
             </div>
+
+            {/* 3. Descarga de lámina cartográfica PNG 300 / 600 DPI de la capa temática de interés */}
+            <div
+              ref={pngExportSectionRef}
+              className="bg-white rounded-xl border border-slate-200 p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>3. Descargar Lámina PNG (300 / 600 DPI)</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Genera una imagen PNG lista para impresión con metadato real de 300 o 600 DPI, leyenda temática dinámica, escala gráfica, SRC y atribución.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label
+                    htmlFor="relief-png-layer-select"
+                    className="block font-medium text-slate-700 mb-1"
+                  >
+                    Capa temática de relieve a descargar
+                  </label>
+                  <select
+                    id="relief-png-layer-select"
+                    value={pngExportLayer}
+                    onChange={(e) =>
+                      setPngExportLayer(
+                        e.target.value as Exclude<TerrainLayerId, 'none'>
+                      )
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-800 focus:outline-none focus:border-emerald-500"
+                  >
+                    {TERRAIN_LAYER_DEFINITIONS.map((def) => (
+                      <option key={def.id} value={def.id}>
+                        {def.label}
+                        {def.unit ? ` (${def.unit})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[10.5px] text-slate-500 mt-1">
+                    {layerConfig.activeLayer === pngExportLayer
+                      ? 'Usa la simbología, paleta y rangos configurados actualmente.'
+                      : `Usará la simbología cartográfica estándar de ${pngExportLayerDef?.shortLabel ?? 'la capa'}.`}
+                  </p>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-slate-700">
+                      Resolución de impresión
+                    </span>
+                    <div
+                      className="flex rounded-md bg-slate-100 border border-slate-200 p-0.5 text-[11px] font-medium"
+                      role="group"
+                      aria-label="Resolución de exportación PNG en DPI"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={pngDpi === 300}
+                        onClick={() => setPngDpi(300)}
+                        className={`px-2.5 py-0.5 rounded transition ${
+                          pngDpi === 300
+                            ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        300 DPI
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={pngDpi === 600}
+                        onClick={() => setPngDpi(600)}
+                        className={`px-2.5 py-0.5 rounded transition ${
+                          pngDpi === 600
+                            ? 'bg-emerald-600 text-white shadow-2xs font-semibold'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        600 DPI
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-slate-700">
+                      Formato de cuadrícula
+                    </span>
+                    <div className="flex rounded-md bg-slate-100 border border-slate-200 p-0.5 text-[11px] font-medium">
+                      <button
+                        type="button"
+                        onClick={() => setPngGridFormat('dms')}
+                        className={`px-2 py-0.5 rounded ${
+                          pngGridFormat === 'dms'
+                            ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        GMS
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPngGridFormat('dd')}
+                        className={`px-2 py-0.5 rounded ${
+                          pngGridFormat === 'dd'
+                            ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        DD
+                      </button>
+                    </div>
+                  </div>
+
+                  {sourceType === 'local-geotiff' && localDem && (
+                    <div>
+                      <label
+                        htmlFor="relief-png-extent-select"
+                        className="block font-medium text-slate-700 mb-1"
+                      >
+                        Encuadre de exportación
+                      </label>
+                      <select
+                        id="relief-png-extent-select"
+                        value={pngExtentMode}
+                        onChange={(e) =>
+                          setPngExtentMode(
+                            e.target.value as 'viewport' | 'local-dem'
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-800"
+                      >
+                        <option value="viewport">Encuadre visible actual del mapa</option>
+                        <option value="local-dem">
+                          Extensión completa del GeoTIFF ({localDem.metadata.fileName})
+                        </option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1 text-[11.5px] text-slate-700">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pngIncludeBasemap}
+                    onChange={(e) => setPngIncludeBasemap(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>Incluir mapa base</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pngShowGrid}
+                    onChange={(e) => setPngShowGrid(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>Cuadrícula geográfica</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pngShowCompass}
+                    onChange={(e) => setPngShowCompass(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>Rosa de los vientos</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pngShowScaleMetadata}
+                    onChange={(e) => setPngShowScaleMetadata(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>Escala y metadatos</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pngIncludeOverlays}
+                    onChange={(e) => setPngIncludeOverlays(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>Punto / área / perfil</span>
+                </label>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">
+                  Fuente: <strong className="text-slate-700">{sourceMetadata.name}</strong>
+                  {!pngIncludeBasemap && ' · Lienzo limpio sin mapa base'}
+                  {pngDpi === 600 && ' · Ultra alta definición (puede tardar unos segundos adicionales)'}
+                </span>
+                <button
+                  type="button"
+                  disabled={
+                    isExportingPng ||
+                    (sourceType === 'local-geotiff' && !localDem)
+                  }
+                  onClick={() => void handleExportThematicPng300Dpi()}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-2 shadow-2xs transition"
+                >
+                  {isExportingPng ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Generando PNG ({pngDpi} DPI)...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Descargar PNG ({pngDpi} DPI)</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -1297,11 +1673,17 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => exportSurfaceReportPdf(surfaceResult)}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1"
+                      disabled={isExportingSurfacePdf}
+                      onClick={() => void handleExportSurfacePdf()}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1"
+                      title="Descargar reporte PDF completo con mapa de la zona delimitada, estadísticas y los 4 gráficos analíticos"
                     >
-                      <FileText className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>PDF</span>
+                      {isExportingSurfacePdf ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                      ) : (
+                        <FileText className="w-3.5 h-3.5 text-emerald-400" />
+                      )}
+                      <span>{isExportingSurfacePdf ? 'Generando PDF...' : 'PDF Completo'}</span>
                     </button>
                     {surfaceResult.rasterSnapshot && (
                       <button

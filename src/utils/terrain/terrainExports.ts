@@ -15,14 +15,16 @@ import type {
 import { getBasemapDefinition } from '../../config/basemaps';
 import { toDMS } from '../geo';
 import {
+  injectPngDpi,
   MapExportError,
+  type ExportPngDpi,
   type MapViewportSnapshot,
 } from '../exportMapPng';
 import type { LocalDemDataset } from './geotiffLoader';
 import { renderThematicOverlayCanvas } from './leafletTerrainOverlay';
 import { getTerrainLayerDefinition, TERRAIN_PALETTES } from './palettes';
 import { isDataViewRangeError, TerrainDiagnosticError } from './terrainDiagnostics';
-import { haversineDistanceMeters, webMercatorMetersPerPixel } from './terrainMath';
+import { haversineDistanceMeters } from './terrainMath';
 import {
   extractContoursForBounds,
   getAwsTerrariumMetadata,
@@ -32,6 +34,12 @@ import {
   tileFloatToLngLat,
   TERRARIUM_TILE_SIZE,
 } from './terrariumTileStore';
+import {
+  renderAspectRoseCanvas,
+  renderElevationHistogramCanvas,
+  renderHypsometricCurveCanvas,
+  renderSlopeDistributionCanvas,
+} from './surfacePdfCharts';
 
 function triggerBlobDownload(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob);
@@ -459,7 +467,7 @@ export function renderProfileChartCanvas(
   ctx.fillStyle = '#64748b';
   ctx.font = '11px system-ui, sans-serif';
   ctx.fillText(
-    'Coordenadas y Análisis Territorial · Relieve y Análisis Topográfico · R. Gámez-Pastrana — Universidad Veracruzana',
+    'Análisis Territorial · Relieve y Análisis Topográfico · R. Gámez-Pastrana — Universidad Veracruzana',
     28,
     height - 18
   );
@@ -474,37 +482,523 @@ export function exportProfileChartPng(profile: TopographicProfileResult): void {
   }, 'image/png');
 }
 
+export interface ExportSurfaceReportPdfOptions {
+  surfaceSelection?: SurfaceGeometrySelection | null;
+  mapType?: OpenBasemapId;
+  sourceType?: ElevationSourceType;
+  localDem?: LocalDemDataset | null;
+  layerConfig?: TerrainLayerConfig;
+}
+
 /**
- * Exporta el reporte técnico PDF completo de Análisis de Superficies.
+ * Renderiza un mapa cartográfico de alta resolución centrado en la zona delimitada
+ * (mapa base abierto + capa temática activa opcional + polígono delimitado + cuadrícula +
+ * rosa de los vientos + escala gráfica) para incrustar en el reporte PDF de superficie.
  */
-export function exportSurfaceReportPdf(surface: SurfaceAnalysisResult): void {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
+async function renderSurfaceZoneMapCanvas(
+  surface: SurfaceAnalysisResult,
+  options: ExportSurfaceReportPdfOptions
+): Promise<{ dataUrl: string; basemapLabel: string; layerLabel: string | null } | null> {
+  const selection = options.surfaceSelection;
+  const bounds = selection?.bounds ?? surface.rasterSnapshot?.bounds;
+  if (!bounds) return null;
 
-  doc.setFillColor(15, 23, 42);
-  doc.rect(0, 0, 216, 28, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text('Reporte Morfométrico de Superficie', 14, 12);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(203, 213, 225);
-  doc.text('Módulo Relieve y Análisis Topográfico · R. Gámez-Pastrana — Universidad Veracruzana', 14, 19);
-  doc.text(`Emitido: ${new Date().toLocaleDateString('es-MX')}`, 165, 19);
+  const width = 1880;
+  const height = 1100;
+  const padL = 78;
+  const padR = 26;
+  const padT = 36;
+  const padB = 46;
+  const mapX = padL;
+  const mapY = padT;
+  const mapW = width - padL - padR;
+  const mapH = height - padT - padB;
 
-  doc.setTextColor(30, 41, 59);
-  doc.setFontSize(10);
-  doc.setFont('helvetica', 'bold');
-  doc.text(`Área analizada: ${surface.geometryLabel}`, 14, 36);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text(`Fuente MDE: ${surface.sourceName} | CRS: ${surface.crsLabel}`, 14, 41);
-  doc.text(
-    `Superficie: ${surface.areaKm2.toFixed(3)} km² (${surface.areaHa.toFixed(1)} ha) | Resolución efectiva: ~${surface.cellSizeMeters.toFixed(1)} m/píxel | Píxeles válidos: ${surface.validPixels.toLocaleString('es-MX')} (NoData excluidos: ${surface.noDataPixels})`,
-    14,
-    46
+  const latSpan = Math.max(0.001, bounds.north - bounds.south);
+  const lngSpan = Math.max(0.001, bounds.east - bounds.west);
+  const paddedBounds = {
+    north: Math.min(84.5, bounds.north + latSpan * 0.24),
+    south: Math.max(-84.5, bounds.south - latSpan * 0.24),
+    west: bounds.west - lngSpan * 0.24,
+    east: bounds.east + lngSpan * 0.24,
+  };
+
+  const centerLat = (bounds.north + bounds.south) / 2;
+  const centerLng = (bounds.east + bounds.west) / 2;
+  const zoom = computeFitZoomForBounds(paddedBounds, mapW, mapH);
+
+  const centerTile = lngLatToTileFloat(centerLng, centerLat, zoom);
+  const centerPxX = centerTile.tx * TERRARIUM_TILE_SIZE;
+  const centerPxY = centerTile.ty * TERRARIUM_TILE_SIZE;
+  const minPxX = centerPxX - mapW / 2;
+  const maxPxX = centerPxX + mapW / 2;
+  const minPxY = centerPxY - mapH / 2;
+  const maxPxY = centerPxY + mapH / 2;
+
+  const nwGeo = tileFloatToLngLat(minPxX / TERRARIUM_TILE_SIZE, minPxY / TERRARIUM_TILE_SIZE, zoom);
+  const seGeo = tileFloatToLngLat(maxPxX / TERRARIUM_TILE_SIZE, maxPxY / TERRARIUM_TILE_SIZE, zoom);
+  const mapBounds = {
+    north: Math.min(84.5, nwGeo.lat),
+    south: Math.max(-84.5, seGeo.lat),
+    west: nwGeo.lng,
+    east: seGeo.lng,
+  };
+
+  const geoToXY = (lat: number, lng: number): [number, number] => {
+    const t = lngLatToTileFloat(lng, lat, zoom);
+    return [
+      mapX + (t.tx * TERRARIUM_TILE_SIZE - minPxX),
+      mapY + (t.ty * TERRARIUM_TILE_SIZE - minPxY),
+    ];
+  };
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+
+  // Recorte interior del mapa
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(mapX, mapY, mapW, mapH);
+  ctx.clip();
+
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(mapX, mapY, mapW, mapH);
+
+  // 1. Teselas del mapa base (fallo silencioso si sin red/CORS)
+  const requestedBasemap = getBasemapDefinition(options.mapType ?? 'osm');
+  const effectiveBase =
+    requestedBasemap.kind === 'raster' && requestedBasemap.buildTileUrl
+      ? requestedBasemap
+      : getBasemapDefinition('osm');
+
+  const tX0 = Math.floor(minPxX / TERRARIUM_TILE_SIZE);
+  const tX1 = Math.floor(maxPxX / TERRARIUM_TILE_SIZE);
+  const tY0 = Math.floor(minPxY / TERRARIUM_TILE_SIZE);
+  const tY1 = Math.floor(maxPxY / TERRARIUM_TILE_SIZE);
+  const nTiles = Math.pow(2, zoom);
+
+  const tileTasks: Array<{ tx: number; ty: number }> = [];
+  for (let ty = tY0; ty <= tY1; ty++) {
+    for (let tx = tX0; tx <= tX1; tx++) {
+      tileTasks.push({ tx, ty });
+    }
+  }
+
+  for (let i = 0; i < tileTasks.length; i += 8) {
+    const batch = tileTasks.slice(i, i + 8);
+    await Promise.all(
+      batch.map(async ({ tx, ty }) => {
+        if (ty < 0 || ty >= nTiles || !effectiveBase.buildTileUrl) return;
+        const wrappedX = ((tx % nTiles) + nTiles) % nTiles;
+        const img = await loadTileImg(effectiveBase.buildTileUrl(zoom, wrappedX, ty));
+        if (img) {
+          const dx = mapX + tx * TERRARIUM_TILE_SIZE - minPxX;
+          const dy = mapY + ty * TERRARIUM_TILE_SIZE - minPxY;
+          ctx.drawImage(img, dx, dy, TERRARIUM_TILE_SIZE + 0.5, TERRARIUM_TILE_SIZE + 0.5);
+        }
+      })
+    );
+  }
+
+  // Capa de toponimia si es Híbrido
+  if (effectiveBase.buildOverlayTileUrl) {
+    const overlayZoom = Math.min(zoom, effectiveBase.overlayMaxNativeZoom ?? zoom);
+    if (overlayZoom === zoom) {
+      const overlayOpacity = effectiveBase.overlayOpacity ?? 0.85;
+      for (let i = 0; i < tileTasks.length; i += 8) {
+        const batch = tileTasks.slice(i, i + 8);
+        await Promise.all(
+          batch.map(async ({ tx, ty }) => {
+            if (ty < 0 || ty >= nTiles || !effectiveBase.buildOverlayTileUrl) return;
+            const wrappedX = ((tx % nTiles) + nTiles) % nTiles;
+            const img = await loadTileImg(
+              effectiveBase.buildOverlayTileUrl(zoom, wrappedX, ty)
+            );
+            if (img) {
+              const dx = mapX + tx * TERRARIUM_TILE_SIZE - minPxX;
+              const dy = mapY + ty * TERRARIUM_TILE_SIZE - minPxY;
+              ctx.save();
+              ctx.globalAlpha = overlayOpacity;
+              ctx.drawImage(img, dx, dy, TERRARIUM_TILE_SIZE + 0.5, TERRARIUM_TILE_SIZE + 0.5);
+              ctx.restore();
+            }
+          })
+        );
+      }
+    }
+  }
+
+  // 2. Superponer capa temática de relieve si hay una activa
+  const layerConfig = options.layerConfig;
+  const sourceType = options.sourceType ?? 'aws-terrarium';
+  const localDem = options.localDem ?? null;
+  let renderedLayerLabel: string | null = null;
+
+  if (layerConfig && layerConfig.activeLayer !== 'none') {
+    const activeDef = getTerrainLayerDefinition(layerConfig.activeLayer);
+    renderedLayerLabel = activeDef?.shortLabel ?? null;
+
+    if (layerConfig.activeLayer === 'contours') {
+      try {
+        const contours = await extractContoursForBounds(
+          mapBounds,
+          layerConfig.contourIntervalM,
+          layerConfig.majorContourMultiple,
+          sourceType,
+          localDem
+        );
+        for (const c of contours) {
+          ctx.beginPath();
+          c.points.forEach(([lat, lng], idx) => {
+            const [px, py] = geoToXY(lat, lng);
+            if (idx === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          });
+          ctx.strokeStyle = c.isMajor ? '#5c3418' : '#8b5e34';
+          ctx.lineWidth = c.isMajor ? 2.4 : 1.2;
+          ctx.globalAlpha = Math.max(0.45, layerConfig.opacity);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      } catch {
+        // Continuar sin curvas si falla la extracción
+      }
+    } else {
+      try {
+        const thematic = await renderThematicOverlayCanvas(
+          mapBounds,
+          layerConfig,
+          sourceType,
+          localDem,
+          360_000
+        );
+        if (thematic) {
+          const [tlX, tlY] = geoToXY(thematic.bounds.north, thematic.bounds.west);
+          const [brX, brY] = geoToXY(thematic.bounds.south, thematic.bounds.east);
+          ctx.save();
+          ctx.globalAlpha = layerConfig.opacity;
+          ctx.drawImage(thematic.canvas, tlX, tlY, brX - tlX, brY - tlY);
+          ctx.restore();
+        }
+      } catch {
+        // Continuar sin capa temática si falla el ráster
+      }
+    }
+  }
+
+  // 3. Polígono(s) de la zona delimitada (doble trazo blanco + esmeralda para máxima legibilidad)
+  if (selection && selection.rings.length > 0) {
+    for (const ring of selection.rings) {
+      if (ring.length < 2) continue;
+      ctx.beginPath();
+      ring.forEach(([lng, lat], idx) => {
+        const [px, py] = geoToXY(lat, lng);
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 8;
+      ctx.stroke();
+      ctx.strokeStyle = '#047857';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+  } else {
+    // Respaldo de rectángulo delimitador si solo se dispone de bounds
+    const [tlX, tlY] = geoToXY(bounds.north, bounds.west);
+    const [brX, brY] = geoToXY(bounds.south, bounds.east);
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.20)';
+    ctx.fillRect(tlX, tlY, brX - tlX, brY - tlY);
+    ctx.strokeStyle = '#047857';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(tlX, tlY, brX - tlX, brY - tlY);
+  }
+
+  // Marcador sutil del centroide
+  const [cX, cY] = geoToXY(centerLat, centerLng);
+  ctx.beginPath();
+  ctx.arc(cX, cY, 7, 0, Math.PI * 2);
+  ctx.fillStyle = '#047857';
+  ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+
+  // 4. Rosa de los vientos compacta
+  drawCompassRose(ctx, mapX + mapW - 62, mapY + 70, 32);
+
+  // 5. Escala gráfica integrada (esquina inferior izquierda)
+  const widthM = haversineDistanceMeters(centerLat, mapBounds.west, centerLat, mapBounds.east);
+  const targetScaleM = widthM * 0.2;
+  const niceSteps = [50, 100, 250, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000];
+  const barM = niceSteps.reduce((prev, curr) =>
+    Math.abs(curr - targetScaleM) < Math.abs(prev - targetScaleM) ? curr : prev
+  );
+  const barPx = Math.max(96, Math.min(340, (barM / Math.max(1, widthM)) * mapW));
+  const scBoxW = barPx + 42;
+  const scBoxH = 66;
+  const scBoxX = mapX + 20;
+  const scBoxY = mapY + mapH - scBoxH - 20;
+
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 1.8;
+  ctx.fillRect(scBoxX, scBoxY, scBoxW, scBoxH);
+  ctx.strokeRect(scBoxX, scBoxY, scBoxW, scBoxH);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(scBoxX + 20, scBoxY + 18, barPx / 2, 12);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(scBoxX + 20 + barPx / 2, scBoxY + 18, barPx / 2, 12);
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(scBoxX + 20, scBoxY + 18, barPx, 12);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 17px ui-monospace, monospace';
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+  ctx.fillText('0', scBoxX + 20, scBoxY + 36);
+  ctx.textAlign = 'right';
+  ctx.fillText(
+    barM >= 1000 ? `${barM / 1000} km` : `${barM} m`,
+    scBoxX + 20 + barPx,
+    scBoxY + 36
   );
 
+  // 6. Leyenda compacta si hay capa temática activa (esquina inferior derecha)
+  if (layerConfig && layerConfig.activeLayer !== 'none') {
+    const activeDef = getTerrainLayerDefinition(layerConfig.activeLayer);
+    if (activeDef) {
+      const legW = 360;
+      const legH = 92;
+      const legX = mapX + mapW - legW - 20;
+      const legY = mapY + mapH - legH - 20;
+
+      ctx.fillStyle = 'rgba(255,255,255,0.93)';
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 1.8;
+      ctx.fillRect(legX, legY, legW, legH);
+      ctx.strokeRect(legX, legY, legW, legH);
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 18px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(
+        `${activeDef.shortLabel}${activeDef.unit ? ` (${activeDef.unit})` : ''}`,
+        legX + 14,
+        legY + 12
+      );
+
+      if (layerConfig.activeLayer === 'contours') {
+        ctx.fillStyle = '#475569';
+        ctx.font = '15px system-ui, sans-serif';
+        ctx.fillText(
+          `Equidistancia: ${layerConfig.contourIntervalM} m · Maestra cada ${layerConfig.contourIntervalM * layerConfig.majorContourMultiple} m`,
+          legX + 14,
+          legY + 46
+        );
+      } else {
+        const pal = TERRAIN_PALETTES[layerConfig.paletteId] ?? TERRAIN_PALETTES.imhof;
+        const bx = legX + 14;
+        const by = legY + 38;
+        const bw = legW - 28;
+        const bh = 18;
+        const grad = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+        pal.stops.forEach((s) => grad.addColorStop(s.t, `rgb(${s.r},${s.g},${s.b})`));
+        ctx.fillStyle = grad;
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx, by, bw, bh);
+
+        const minV = layerConfig.domainMin ?? activeDef.defaultDomain[0];
+        const maxV = layerConfig.domainMax ?? activeDef.defaultDomain[1];
+        ctx.fillStyle = '#334155';
+        ctx.font = 'bold 14px ui-monospace, monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText(`${minV}`, bx, by + 23);
+        ctx.textAlign = 'right';
+        ctx.fillText(`${maxV}`, bx + bw, by + 23);
+      }
+    }
+  }
+
+  ctx.restore();
+
+  // Marco y cuadrícula geográfica del mapa
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(mapX, mapY, mapW, mapH);
+
+  const gridDivs = 4;
+  ctx.font = '16px ui-monospace, monospace';
+  ctx.fillStyle = '#334155';
+  for (let i = 1; i < gridDivs; i++) {
+    const t = i / gridDivs;
+    const gx = mapX + t * mapW;
+    const gy = mapY + t * mapH;
+    const lngVal = mapBounds.west + t * (mapBounds.east - mapBounds.west);
+    const latVal = mapBounds.north - t * (mapBounds.north - mapBounds.south);
+
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.2)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    ctx.moveTo(gx, mapY);
+    ctx.lineTo(gx, mapY + mapH);
+    ctx.moveTo(mapX, gy);
+    ctx.lineTo(mapX + mapW, gy);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(`${lngVal.toFixed(3)}°`, gx, mapY - 8);
+    ctx.textBaseline = 'top';
+    ctx.fillText(`${lngVal.toFixed(3)}°`, gx, mapY + mapH + 10);
+
+    ctx.save();
+    ctx.translate(mapX - 12, gy);
+    ctx.rotate(-Math.PI / 2);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(`${latVal.toFixed(3)}°`, 0, 0);
+    ctx.restore();
+  }
+
+  return {
+    dataUrl: canvas.toDataURL('image/png'),
+    basemapLabel: effectiveBase.label,
+    layerLabel: renderedLayerLabel,
+  };
+}
+
+/**
+ * Exporta el reporte técnico PDF completo (2 páginas) de Análisis de Superficies,
+ * integrando: mapa cartográfico de la zona delimitada, ficha técnica, tabla resumen
+ * morfométrica, los 4 gráficos analíticos (histograma altitudinal, distribución de
+ * pendientes, rosa de orientaciones y curva hipsométrica) y tablas detalladas.
+ */
+export async function exportSurfaceReportPdf(
+  surface: SurfaceAnalysisResult,
+  options: ExportSurfaceReportPdfOptions = {}
+): Promise<void> {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
+  const pageW = 215.9;
+  const marginX = 14;
+  const contentW = pageW - marginX * 2; // ~187.9 mm
+  const emitDate = new Date().toLocaleDateString('es-MX', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+
+  // Renderizar mapa de la zona delimitada y los 4 gráficos analíticos en alta resolución
+  const [zoneMap, histCanvas, slopeCanvas, aspectCanvas, hypsoCanvas] = await Promise.all([
+    renderSurfaceZoneMapCanvas(surface, options).catch(() => null),
+    Promise.resolve(renderElevationHistogramCanvas(surface, 920, 640)),
+    Promise.resolve(renderSlopeDistributionCanvas(surface, 920, 640)),
+    Promise.resolve(renderAspectRoseCanvas(surface, 920, 640)),
+    Promise.resolve(renderHypsometricCurveCanvas(surface, 920, 640)),
+  ]);
+
+  const demResolutionText =
+    options.sourceType === 'local-geotiff' && options.localDem
+      ? `${Number(options.localDem.metadata.approxResolutionMeters?.toFixed(2) ?? surface.cellSizeMeters.toFixed(1))} m (resolución nativa del MDE)`
+      : '~30 m global (SRTM 1") / hasta ~10 m regional';
+
+  const demModelSource =
+    options.sourceType === 'local-geotiff' && options.localDem
+      ? `${options.localDem.metadata.fileName || options.localDem.metadata.name} (${options.localDem.metadata.provider})`
+      : `${surface.sourceName} (SRTM, GMTED, ETOPO1 / AWS Open Data)`;
+
+  const bounds = options.surfaceSelection?.bounds ?? surface.rasterSnapshot?.bounds ?? null;
+
+  // ============================================================================
+  // PÁGINA 1: MAPA DE LA ZONA DELIMITADA Y RESUMEN MORFOMÉTRICO
+  // ============================================================================
+  doc.setFillColor(15, 23, 42);
+  doc.rect(0, 0, pageW, 25, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13.5);
+  doc.text('Reporte Morfométrico de Análisis de Superficie', marginX, 11);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(203, 213, 225);
+  doc.text(
+    'Módulo Relieve y Análisis Topográfico (MDE) · R. Gámez-Pastrana — Universidad Veracruzana',
+    marginX,
+    18
+  );
+  doc.text(`Emitido: ${emitDate}`, pageW - marginX, 18, { align: 'right' });
+
+  // Caja de metadatos de la zona delimitada
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(marginX, 28, contentW, 21, 1.5, 1.5, 'FD');
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text(`Zona analizada: ${surface.geometryLabel}`, marginX + 3, 33.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(51, 65, 85);
+  const boundsTxt = bounds
+    ? `Extensión (WGS84): ${bounds.south.toFixed(4)}° a ${bounds.north.toFixed(4)}° N · ${bounds.west.toFixed(4)}° a ${bounds.east.toFixed(4)}° E`
+    : `SRC: ${surface.crsLabel}`;
+  doc.text(
+    `Superficie: ${surface.areaKm2.toFixed(3)} km² (${surface.areaHa.toFixed(1)} ha)  |  ${boundsTxt}`,
+    marginX + 3,
+    39
+  );
+  doc.text(
+    `Fuente del MDE: ${demModelSource}  |  Resolución del MDE: ${demResolutionText}`,
+    marginX + 3,
+    44
+  );
+  doc.setFontSize(7.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    `SRC: ${surface.crsLabel}  |  Píxeles analizados: ${surface.validPixels.toLocaleString('es-MX')} válidos (NoData excluidos: ${surface.noDataPixels.toLocaleString('es-MX')})`,
+    marginX + 3,
+    48
+  );
+
+  // Mapa cartográfico de la zona delimitada
+  let nextY = 53;
+  if (zoneMap) {
+    const mapPdfH = 108;
+    doc.addImage(zoneMap.dataUrl, 'PNG', marginX, nextY, contentW, mapPdfH);
+    doc.setDrawColor(148, 163, 184);
+    doc.rect(marginX, nextY, contentW, mapPdfH);
+
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    const layerNote = zoneMap.layerLabel ? ` + capa temática ${zoneMap.layerLabel}` : '';
+    doc.text(
+      `Figura 1. Delimitación cartográfica del área de estudio sobre mapa base ${zoneMap.basemapLabel}${layerNote}.`,
+      marginX,
+      nextY + mapPdfH + 4
+    );
+    nextY = nextY + mapPdfH + 9;
+  }
+
+  // Tabla resumen de estadísticas morfométricas
   const summaryRows: Array<[string, string, string, string, string]> = [];
   if (surface.elevationStats) {
     const e = surface.elevationStats;
@@ -513,7 +1007,7 @@ export function exportSurfaceReportPdf(surface: SurfaceAnalysisResult): void {
       e.min.toFixed(1),
       e.mean.toFixed(1),
       e.median.toFixed(1),
-      `${e.max.toFixed(1)} (DE ±${e.stdDev.toFixed(1)})`,
+      `${e.max.toFixed(1)} (rango ${e.range.toFixed(0)} m · DE ±${e.stdDev.toFixed(1)})`,
     ]);
   }
   if (surface.slopeDegStats) {
@@ -521,9 +1015,9 @@ export function exportSurfaceReportPdf(surface: SurfaceAnalysisResult): void {
     summaryRows.push([
       'Pendiente (°)',
       s.min.toFixed(1),
-      `${s.mean.toFixed(1)} (${surface.slopePctMean?.toFixed(1) ?? 'N/D'}%)`,
+      `${s.mean.toFixed(1)}° (${surface.slopePctMean?.toFixed(1) ?? 'N/D'}%)`,
       s.median.toFixed(1),
-      `${s.max.toFixed(1)} (DE ±${s.stdDev.toFixed(1)})`,
+      `${s.max.toFixed(1)}° (DE ±${s.stdDev.toFixed(1)}°)`,
     ]);
   }
   if (surface.triStats) {
@@ -536,6 +1030,19 @@ export function exportSurfaceReportPdf(surface: SurfaceAnalysisResult): void {
       `${t.max.toFixed(2)} (DE ±${t.stdDev.toFixed(2)})`,
     ]);
   }
+  if (surface.tpiMean !== null) {
+    summaryRows.push([
+      'Posición Topográfica TPI (m)',
+      '—',
+      `${surface.tpiMean >= 0 ? '+' : ''}${surface.tpiMean.toFixed(2)}`,
+      '—',
+      surface.tpiMean > 1
+        ? 'Predominio de crestas / zonas elevadas'
+        : surface.tpiMean < -1
+          ? 'Predominio de valles / depresiones'
+          : 'Balance relativo laderas / planicies',
+    ]);
+  }
   if (surface.hypsometricIntegral !== null) {
     summaryRows.push([
       'Integral Hipsométrica (HI)',
@@ -543,61 +1050,157 @@ export function exportSurfaceReportPdf(surface: SurfaceAnalysisResult): void {
       surface.hypsometricIntegral.toFixed(3),
       '—',
       surface.hypsometricIntegral > 0.6
-        ? 'Relieve joven / convexo'
-        : surface.hypsometricIntegral > 0.35
-          ? 'Relieve maduro'
-          : 'Relieve evolucionado / cóncavo',
+        ? 'Etapa juvenil (relieve convexo)'
+        : surface.hypsometricIntegral >= 0.35
+          ? 'Etapa madura (equilibrio relativo)'
+          : 'Etapa evolucionada (relieve cóncavo)',
     ]);
   }
 
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Resumen de Estadísticas Morfométricas', marginX, nextY);
+
   autoTable(doc, {
-    startY: 51,
-    head: [['Variable', 'Mínimo', 'Media', 'Mediana', 'Máximo / Nota']],
+    startY: nextY + 2.5,
+    head: [['Variable Morfométrica', 'Mínimo', 'Media', 'Mediana', 'Máximo / Interpretación']],
     body: summaryRows,
-    styles: { fontSize: 8.5, cellPadding: 2.5 },
+    styles: { fontSize: 8, cellPadding: 2.2 },
     headStyles: { fillColor: [15, 23, 42] },
+    margin: { left: marginX, right: marginX },
   });
 
-  const afterSummaryY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 100;
+  // Síntesis geomorfológica breve al pie de la página 1
+  const afterP1TableY =
+    (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 225;
+  const domSlope = surface.slopeDistribution.reduce(
+    (best, cur) => (cur.percent > best.percent ? cur : best),
+    surface.slopeDistribution[0] ?? { label: 'N/D', percent: 0, count: 0, from: 0, to: 0 }
+  );
+  const nonFlatAspects = surface.aspectDistribution.filter((a) => a.azimuthCenter !== null);
+  const domAspect = nonFlatAspects.reduce(
+    (best, cur) => (cur.percent > best.percent ? cur : best),
+    nonFlatAspects[0] ?? { label: 'N/D', sector: 'N/D', percent: 0, count: 0, azimuthCenter: null }
+  );
+
+  if (afterP1TableY + 18 < 265) {
+    doc.setFillColor(236, 253, 245);
+    doc.setDrawColor(167, 243, 208);
+    doc.roundedRect(marginX, afterP1TableY + 4, contentW, 14, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(6, 95, 70);
+    doc.text('Síntesis geomorfológica del área delimitada:', marginX + 3, afterP1TableY + 9);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(30, 41, 59);
+    doc.text(
+      `Clase de pendiente predominante: ${domSlope.label} (${domSlope.percent.toFixed(1)}%)  ·  Orientación dominante: ${domAspect.label} (${domAspect.percent.toFixed(1)}%)  ·  Desnivel total: ${surface.elevationStats ? `${surface.elevationStats.range.toFixed(0)} m` : 'N/D'}.`,
+      marginX + 3,
+      afterP1TableY + 14.5,
+      { maxWidth: contentW - 6 }
+    );
+  }
+
+  // Pie de página 1
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Análisis Territorial · Relieve y Análisis Topográfico (MDE)', marginX, 272);
+  doc.text('Página 1 de 2', pageW - marginX, 272, { align: 'right' });
+
+  // ============================================================================
+  // PÁGINA 2: GRÁFICOS ANALÍTICOS (2×2) Y TABLAS DE DISTRIBUCIÓN DETALLADAS
+  // ============================================================================
+  doc.addPage('letter', 'portrait');
+
+  doc.setFillColor(15, 23, 42);
+  doc.rect(0, 0, pageW, 17, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text('Análisis Gráfico y Distribuciones Morfométricas', marginX, 10.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(203, 213, 225);
+  doc.text(surface.geometryLabel, pageW - marginX, 10.5, { align: 'right' });
+
+  // Rejilla 2×2 de gráficos en alta resolución
+  const gapMm = 4;
+  const chartW = (contentW - gapMm) / 2; // ~91.95 mm
+  const chartH = 64; // relación 920:640 exacta
+  const row1Y = 21;
+  const row2Y = row1Y + chartH + gapMm;
+
+  doc.addImage(histCanvas.toDataURL('image/png'), 'PNG', marginX, row1Y, chartW, chartH);
+  doc.addImage(
+    slopeCanvas.toDataURL('image/png'),
+    'PNG',
+    marginX + chartW + gapMm,
+    row1Y,
+    chartW,
+    chartH
+  );
+  doc.addImage(aspectCanvas.toDataURL('image/png'), 'PNG', marginX, row2Y, chartW, chartH);
+  doc.addImage(
+    hypsoCanvas.toDataURL('image/png'),
+    'PNG',
+    marginX + chartW + gapMm,
+    row2Y,
+    chartW,
+    chartH
+  );
+
+  // Tablas detalladas lado a lado debajo de las 4 gráficas
+  const tablesStartY = row2Y + chartH + 7;
 
   autoTable(doc, {
-    startY: afterSummaryY + 6,
-    head: [['Clase de Pendiente', 'Píxeles', 'Superficie (%)']],
+    startY: tablesStartY,
+    head: [['Clase de Pendiente', 'Píxeles', '%', 'Ha aprox.']],
     body: surface.slopeDistribution.map((s) => [
       s.label,
       s.count.toLocaleString('es-MX'),
-      `${s.percent.toFixed(1)} %`,
+      `${s.percent.toFixed(1)}%`,
+      ((s.percent / 100) * surface.areaHa).toFixed(1),
     ]),
-    styles: { fontSize: 8, cellPadding: 2 },
+    styles: { fontSize: 7.5, cellPadding: 1.8 },
     headStyles: { fillColor: [5, 150, 105] },
-    margin: { right: 112 },
+    margin: { left: marginX, right: pageW - (marginX + chartW) },
   });
+  const slopeEndY =
+    (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 225;
 
   autoTable(doc, {
-    startY: afterSummaryY + 6,
-    head: [['Orientación', 'Píxeles', '%']],
+    startY: tablesStartY,
+    head: [['Orientación de Ladera', 'Píxeles', '%', 'Ha aprox.']],
     body: surface.aspectDistribution.map((a) => [
       a.label,
       a.count.toLocaleString('es-MX'),
-      `${a.percent.toFixed(1)} %`,
+      `${a.percent.toFixed(1)}%`,
+      ((a.percent / 100) * surface.areaHa).toFixed(1),
     ]),
-    styles: { fontSize: 8, cellPadding: 2 },
+    styles: { fontSize: 7.5, cellPadding: 1.6 },
     headStyles: { fillColor: [51, 65, 85] },
-    margin: { left: 112 },
+    margin: { left: marginX + chartW + gapMm, right: marginX },
   });
+  const aspectEndY =
+    (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 225;
 
-  const bottomY = Math.max(
-    (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 190,
-    205
-  );
-  doc.setFontSize(7.5);
+  const noteY = Math.min(254, Math.max(slopeEndY, aspectEndY) + 6);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    'Nota metodológica: Gradientes calculados mediante el operador de Horn (1981) usando distancias horizontales reales en metros (corregidas por latitud / proyección CRS), excluyendo valores NoData. La resolución espacial no equivale a exactitud vertical.',
-    14,
-    Math.min(262, bottomY + 10),
-    { maxWidth: 188 }
+    'Nota metodológica: Gradientes calculados mediante el operador de Horn (1981) usando distancias horizontales reales en metros (corregidas por latitud / proyección CRS), excluyendo valores NoData. Curva e Integral Hipsométrica conforme a Strahler (1952). La resolución nominal del MDE no equivale a exactitud vertical.',
+    marginX,
+    noteY,
+    { maxWidth: contentW }
   );
+
+  // Pie de página 2
+  doc.setFontSize(7.5);
+  doc.text('R. Gámez-Pastrana — Universidad Veracruzana', marginX, 272);
+  doc.text('Página 2 de 2', pageW - marginX, 272, { align: 'right' });
 
   doc.save(`reporte_superficie_relieve_${formatDateTag()}.pdf`);
 }
@@ -620,7 +1223,7 @@ export function exportProfileReportPdf(profile: TopographicProfileResult): void 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(203, 213, 225);
-  doc.text('Coordenadas y Análisis Territorial · R. Gámez-Pastrana — Universidad Veracruzana', 14, 18);
+  doc.text('Análisis Territorial · R. Gámez-Pastrana — Universidad Veracruzana', 14, 18);
 
   doc.addImage(chartDataUrl, 'PNG', 14, 32, 188, 83);
 
@@ -729,12 +1332,44 @@ export interface ExportReliefMapPngOptions {
   showCompassRose: boolean;
   showScaleAndMetadata: boolean;
   gridFormat: 'dms' | 'dd';
+  /** Si es false, exporta la capa temática pura sobre lienzo limpio (sin mapa base) */
+  includeBasemap?: boolean;
+  /** Permite encuadrar el encuadre visible actual o la extensión completa del GeoTIFF local */
+  extentMode?: 'viewport' | 'local-dem';
+  /** Si es false, omite marcador puntual, polígonos de superficie y trazos de perfil */
+  includeStudyOverlays?: boolean;
+  /** Resolución física de impresión (300 DPI o 600 DPI reales con bloque pHYs) */
+  dpi?: ExportPngDpi;
 }
 
 /**
- * Exporta una lámina cartográfica PNG a 300 DPI integrando:
- * mapa base abierto + capa temática de relieve + curvas de nivel + geometrías de estudio +
- * escala gráfica + rosa de los vientos + leyenda temática dinámica + fuente, resolución y CRS.
+ * Calcula un zoom Web Mercator entero (4..15) que encuadre una extensión geográfica
+ * dentro de un lienzo de mapW × mapH píxeles con un pequeño margen cartográfico.
+ */
+function computeFitZoomForBounds(
+  bounds: { north: number; south: number; west: number; east: number },
+  mapW: number,
+  mapH: number
+): number {
+  const usableW = mapW * 0.9;
+  const usableH = mapH * 0.9;
+  for (let z = 15; z >= 4; z--) {
+    const nw = lngLatToTileFloat(bounds.west, Math.min(84.5, bounds.north), z);
+    const se = lngLatToTileFloat(bounds.east, Math.max(-84.5, bounds.south), z);
+    const spanX = Math.abs(se.tx - nw.tx) * TERRARIUM_TILE_SIZE;
+    const spanY = Math.abs(se.ty - nw.ty) * TERRARIUM_TILE_SIZE;
+    if (spanX <= usableW && spanY <= usableH) {
+      return z;
+    }
+  }
+  return 4;
+}
+
+/**
+ * Exporta una lámina cartográfica PNG a 300 DPI (2950×2060 px, pHYs = 11,811 px/m)
+ * o 600 DPI (5900×4120 px, pHYs = 23,622 px/m) integrando mapa base abierto opcional,
+ * capa temática de relieve elegida, curvas de nivel, geometrías de estudio opcionales,
+ * escala gráfica, rosa de los vientos, leyenda temática dinámica, fuente, resolución y CRS.
  */
 export async function exportReliefMapToPng300Dpi(
   opts: ExportReliefMapPngOptions
@@ -752,16 +1387,29 @@ export async function exportReliefMapToPng300Dpi(
     showCompassRose,
     showScaleAndMetadata,
     gridFormat,
+    includeBasemap = true,
+    extentMode = 'viewport',
+    includeStudyOverlays = true,
+    dpi = 300,
   } = opts;
+
+  const effectiveDpi: ExportPngDpi = dpi === 600 ? 600 : 300;
+  const dpiScale = effectiveDpi / 300;
+
+  if (layerConfig.activeLayer === 'none') {
+    throw new Error('Selecciona una capa temática de relieve antes de exportar la imagen PNG.');
+  }
+
+  if (sourceType === 'local-geotiff' && !localDem) {
+    throw new Error(
+      'No hay un archivo GeoTIFF/COG local cargado. Importa un MDE o cambia la fuente a AWS Terrain Tiles.'
+    );
+  }
 
   const basemap = getBasemapDefinition(mapType);
   const layerDef = getTerrainLayerDefinition(layerConfig.activeLayer);
-  const demMeta =
-    sourceType === 'local-geotiff' && localDem
-      ? localDem.metadata
-      : getAwsTerrariumMetadata(viewport.center.lat, viewport.zoom);
 
-  // Dimensiones reales apropiadas para impresión 300 DPI (~25 × 17.5 cm -> 2950 × 2060 px)
+  // Dimensiones reales apropiadas para impresión 300 DPI (~25.0 × 17.4 cm -> 2950 × 2060 px)
   const sheetW = 2950;
   const sheetH = 2060;
   const headerH = 148;
@@ -772,11 +1420,67 @@ export async function exportReliefMapToPng300Dpi(
   const mapW = sheetW - padX * 2;
   const mapH = sheetH - mapY - footerH - 54;
 
+  // Determinar centro y zoom según el encuadre elegido (visible o extensión completa del GeoTIFF local)
+  const useLocalDemExtent =
+    extentMode === 'local-dem' && sourceType === 'local-geotiff' && Boolean(localDem);
+
+  const exportCenter: Coordinates = useLocalDemExtent && localDem
+    ? {
+        lat: (localDem.metadata.bounds.north + localDem.metadata.bounds.south) / 2,
+        lng: (localDem.metadata.bounds.east + localDem.metadata.bounds.west) / 2,
+      }
+    : viewport.center;
+
+  const zoom =
+    useLocalDemExtent && localDem
+      ? computeFitZoomForBounds(localDem.metadata.bounds, mapW, mapH)
+      : Math.max(4, Math.min(15, Math.round(viewport.zoom) + 1));
+
+  const demMeta =
+    sourceType === 'local-geotiff' && localDem
+      ? localDem.metadata
+      : getAwsTerrariumMetadata(exportCenter.lat, zoom);
+
+  // Fuente y resolución nominal del MDE (sin mostrar equivalencia en metros por píxel)
+  const formatDemMeters = (val: number | null | undefined): string => {
+    if (val === null || val === undefined || !Number.isFinite(val) || val <= 0) {
+      return 'N/D';
+    }
+    const rounded = Math.round(val);
+    return Math.abs(val - rounded) < 0.05
+      ? `${rounded} m`
+      : `${Number(val.toFixed(2))} m`;
+  };
+
+  const demModelSource =
+    sourceType === 'local-geotiff' && localDem
+      ? `${localDem.metadata.fileName || localDem.metadata.name} (${localDem.metadata.provider})`
+      : 'AWS Terrain Tiles — SRTM, GMTED, ETOPO1 (AWS Open Data)';
+
+  const demModelResolution =
+    sourceType === 'local-geotiff' && localDem
+      ? `${formatDemMeters(localDem.metadata.approxResolutionMeters)} (resolución nativa del MDE)`
+      : '~30 m global (SRTM 1") / hasta ~10 m regional';
+
+  const demModelResolutionShort =
+    sourceType === 'local-geotiff' && localDem
+      ? `${formatDemMeters(localDem.metadata.approxResolutionMeters)} (nativo)`
+      : '~30 m global (SRTM 1")';
+
+  const effectiveBase =
+    basemap.kind === 'raster' && basemap.buildTileUrl
+      ? basemap
+      : getBasemapDefinition('osm');
+
   const canvas = document.createElement('canvas');
-  canvas.width = sheetW;
-  canvas.height = sheetH;
+  canvas.width = Math.round(sheetW * dpiScale);
+  canvas.height = Math.round(sheetH * dpiScale);
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('No se pudo inicializar el lienzo de exportación.');
+
+  ctx.scale(dpiScale, dpiScale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, sheetW, sheetH);
@@ -792,16 +1496,18 @@ export async function exportReliefMapToPng300Dpi(
     66
   );
   ctx.fillStyle = '#cbd5e1';
-  ctx.font = '24px system-ui, -apple-system, sans-serif';
+  ctx.font = '23px system-ui, -apple-system, sans-serif';
+  const baseLabelText = includeBasemap
+    ? `Base: ${effectiveBase.label}`
+    : 'Capa temática pura (sin mapa base)';
   ctx.fillText(
-    `Fuente MDE: ${demMeta.name}  ·  CRS: ${demMeta.crsCode}  ·  Base: ${basemap.label}  ·  R. Gámez-Pastrana — Universidad Veracruzana`,
+    `Modelo MDE: ${demModelSource}  ·  Resolución MDE: ${demModelResolutionShort}  ·  ${baseLabelText}`,
     padX,
     112
   );
 
   // Proyección Web Mercator exacta del encuadre del mapa
-  const zoom = Math.max(4, Math.min(15, Math.round(viewport.zoom) + 1));
-  const centerTile = lngLatToTileFloat(viewport.center.lng, viewport.center.lat, zoom);
+  const centerTile = lngLatToTileFloat(exportCenter.lng, exportCenter.lat, zoom);
   const halfW = mapW / 2;
   const halfH = mapH / 2;
   const centerPxX = centerTile.tx * TERRARIUM_TILE_SIZE;
@@ -835,71 +1541,129 @@ export async function exportReliefMapToPng300Dpi(
   ctx.rect(mapX, mapY, mapW, mapH);
   ctx.clip();
 
-  ctx.fillStyle = '#f1f5f9';
+  ctx.fillStyle = includeBasemap ? '#f1f5f9' : '#ffffff';
   ctx.fillRect(mapX, mapY, mapW, mapH);
 
-  // 1. Dibujar mapa base ráster (OSM / Satélite / Híbrido; si el activo es vectorial Positron usar OSM como respaldo ráster nítido y libre de CORS)
-  const effectiveBase = basemap.kind === 'raster' && basemap.buildTileUrl ? basemap : getBasemapDefinition('osm');
-  const tX0 = Math.floor(minPxX / TERRARIUM_TILE_SIZE);
-  const tX1 = Math.floor(maxPxX / TERRARIUM_TILE_SIZE);
-  const tY0 = Math.floor(minPxY / TERRARIUM_TILE_SIZE);
-  const tY1 = Math.floor(maxPxY / TERRARIUM_TILE_SIZE);
+  // 1. Dibujar mapa base ráster si el usuario eligió incluir mapa base
+  if (includeBasemap) {
+    // A 600 DPI intentar 1 nivel de zoom extra para teselas de mapa base más nítidas sin exceder 96 teselas
+    const desiredBaseZoom = Math.min(
+      effectiveBase.maxNativeZoom,
+      zoom + (effectiveDpi === 600 ? 1 : 0)
+    );
 
-  const tileTasks: Array<{ tx: number; ty: number }> = [];
-  for (let ty = tY0; ty <= tY1; ty++) {
-    for (let tx = tX0; tx <= tX1; tx++) {
-      tileTasks.push({ tx, ty });
+    const buildTileGridForZoom = (z: number) => {
+      const scaleFactor = Math.pow(2, z - zoom);
+      const bMinPxX = minPxX * scaleFactor;
+      const bMaxPxX = maxPxX * scaleFactor;
+      const bMinPxY = minPxY * scaleFactor;
+      const bMaxPxY = maxPxY * scaleFactor;
+      const tX0 = Math.floor(bMinPxX / TERRARIUM_TILE_SIZE);
+      const tX1 = Math.floor(bMaxPxX / TERRARIUM_TILE_SIZE);
+      const tY0 = Math.floor(bMinPxY / TERRARIUM_TILE_SIZE);
+      const tY1 = Math.floor(bMaxPxY / TERRARIUM_TILE_SIZE);
+      const count = (tX1 - tX0 + 1) * (tY1 - tY0 + 1);
+      return { z, scaleFactor, tX0, tX1, tY0, tY1, count };
+    };
+
+    let baseGrid = buildTileGridForZoom(desiredBaseZoom);
+    if (baseGrid.count > 96 && baseGrid.z > zoom) {
+      baseGrid = buildTileGridForZoom(zoom);
+    }
+
+    const baseZoom = baseGrid.z;
+    const tileLogicalSize = TERRARIUM_TILE_SIZE / baseGrid.scaleFactor;
+
+    const tileTasks: Array<{ tx: number; ty: number }> = [];
+    for (let ty = baseGrid.tY0; ty <= baseGrid.tY1; ty++) {
+      for (let tx = baseGrid.tX0; tx <= baseGrid.tX1; tx++) {
+        tileTasks.push({ tx, ty });
+      }
+    }
+
+    let loadedBaseTiles = 0;
+    const nTiles = Math.pow(2, baseZoom);
+    for (let i = 0; i < tileTasks.length; i += 8) {
+      const batch = tileTasks.slice(i, i + 8);
+      await Promise.all(
+        batch.map(async ({ tx, ty }) => {
+          if (ty < 0 || ty >= nTiles || !effectiveBase.buildTileUrl) return;
+          const wrappedX = ((tx % nTiles) + nTiles) % nTiles;
+          const img = await loadTileImg(effectiveBase.buildTileUrl(baseZoom, wrappedX, ty));
+          if (img) {
+            loadedBaseTiles += 1;
+            const dx = mapX + tx * tileLogicalSize - minPxX;
+            const dy = mapY + ty * tileLogicalSize - minPxY;
+            ctx.drawImage(img, dx, dy, tileLogicalSize + 0.5, tileLogicalSize + 0.5);
+          }
+        })
+      );
+    }
+
+    if (loadedBaseTiles === 0 && basemap.kind === 'raster') {
+      throw new MapExportError(
+        'El proveedor del mapa base no permitió descargar las teselas por CORS. Seleccione OSM, Topográfico o desactive el mapa base para exportar.',
+        'CORS_OR_NETWORK_FAILED',
+        mapType,
+        ['osm', 'topo']
+      );
+    }
+
+    // Capa de toponimia para mapa Híbrido (EOX overlay) si está disponible
+    if (effectiveBase.buildOverlayTileUrl) {
+      const overlayZoom = Math.min(baseZoom, effectiveBase.overlayMaxNativeZoom ?? baseZoom);
+      if (overlayZoom === baseZoom) {
+        const overlayOpacity = effectiveBase.overlayOpacity ?? 0.85;
+        for (let i = 0; i < tileTasks.length; i += 8) {
+          const batch = tileTasks.slice(i, i + 8);
+          await Promise.all(
+            batch.map(async ({ tx, ty }) => {
+              if (ty < 0 || ty >= nTiles || !effectiveBase.buildOverlayTileUrl) return;
+              const wrappedX = ((tx % nTiles) + nTiles) % nTiles;
+              const img = await loadTileImg(
+                effectiveBase.buildOverlayTileUrl(baseZoom, wrappedX, ty)
+              );
+              if (img) {
+                const dx = mapX + tx * tileLogicalSize - minPxX;
+                const dy = mapY + ty * tileLogicalSize - minPxY;
+                ctx.save();
+                ctx.globalAlpha = overlayOpacity;
+                ctx.drawImage(img, dx, dy, tileLogicalSize + 0.5, tileLogicalSize + 0.5);
+                ctx.restore();
+              }
+            })
+          );
+        }
+      }
     }
   }
 
-  let loadedBaseTiles = 0;
-  const nTiles = Math.pow(2, zoom);
-  for (let i = 0; i < tileTasks.length; i += 8) {
-    const batch = tileTasks.slice(i, i + 8);
-    await Promise.all(
-      batch.map(async ({ tx, ty }) => {
-        if (ty < 0 || ty >= nTiles || !effectiveBase.buildTileUrl) return;
-        const wrappedX = ((tx % nTiles) + nTiles) % nTiles;
-        const img = await loadTileImg(effectiveBase.buildTileUrl(zoom, wrappedX, ty));
-        if (img) {
-          loadedBaseTiles += 1;
-          const dx = mapX + tx * TERRARIUM_TILE_SIZE - minPxX;
-          const dy = mapY + ty * TERRARIUM_TILE_SIZE - minPxY;
-          ctx.drawImage(img, dx, dy, TERRARIUM_TILE_SIZE, TERRARIUM_TILE_SIZE);
-        }
-      })
-    );
-  }
+  // 2. Superponer capa temática de relieve renderizada con alta resolución y rigor métrico
+  const effectiveThematicOpacity = includeBasemap ? layerConfig.opacity : 1;
+  const thematicPixelBudget = effectiveDpi === 600 ? 2_200_000 : 900_000;
 
-  if (loadedBaseTiles === 0 && basemap.kind === 'raster') {
-    throw new MapExportError(
-      'El proveedor del mapa base no permitió descargar las teselas por CORS. Seleccione OSM o Topográfico para exportar.',
-      'CORS_OR_NETWORK_FAILED',
-      mapType,
-      ['osm', 'topo']
-    );
-  }
-
-  // 2. Superponer capa temática de relieve renderizada con rigor métrico
-  if (layerConfig.activeLayer !== 'none' && layerConfig.activeLayer !== 'contours') {
+  if (layerConfig.activeLayer !== 'contours') {
     const thematic = await renderThematicOverlayCanvas(
       exportBounds,
       layerConfig,
       sourceType,
       localDem,
-      360_000
+      thematicPixelBudget
     );
-    if (thematic) {
-      const [tlX, tlY] = geoToMapXY(thematic.bounds.north, thematic.bounds.west);
-      const [brX, brY] = geoToMapXY(thematic.bounds.south, thematic.bounds.east);
-      ctx.save();
-      ctx.globalAlpha = layerConfig.opacity;
-      ctx.drawImage(thematic.canvas, tlX, tlY, brX - tlX, brY - tlY);
-      ctx.restore();
+    if (!thematic) {
+      throw new Error(
+        'No se encontraron datos de elevación válidos en el encuadre seleccionado para generar la capa temática.'
+      );
     }
+    const [tlX, tlY] = geoToMapXY(thematic.bounds.north, thematic.bounds.west);
+    const [brX, brY] = geoToMapXY(thematic.bounds.south, thematic.bounds.east);
+    ctx.save();
+    ctx.globalAlpha = effectiveThematicOpacity;
+    ctx.drawImage(thematic.canvas, tlX, tlY, brX - tlX, brY - tlY);
+    ctx.restore();
   }
 
-  // 3. Curvas de nivel vectoriales (maestras, secundarias y etiquetas) si la capa activa es curvas de nivel
+  // 3. Curvas de nivel vectoriales (maestras, secundarias y etiquetas) si la capa elegida es curvas de nivel
   if (layerConfig.activeLayer === 'contours') {
     const contours = await extractContoursForBounds(
       exportBounds,
@@ -908,6 +1672,11 @@ export async function exportReliefMapToPng300Dpi(
       sourceType,
       localDem
     );
+    if (contours.length === 0) {
+      throw new Error(
+        'No se encontraron curvas de nivel válidas dentro del encuadre seleccionado para la equidistancia configurada.'
+      );
+    }
     for (const c of contours) {
       ctx.beginPath();
       c.points.forEach(([lat, lng], idx) => {
@@ -917,7 +1686,7 @@ export async function exportReliefMapToPng300Dpi(
       });
       ctx.strokeStyle = c.isMajor ? '#5c3418' : '#8b5e34';
       ctx.lineWidth = c.isMajor ? 3 : 1.5;
-      ctx.globalAlpha = Math.max(0.35, layerConfig.opacity);
+      ctx.globalAlpha = Math.max(0.45, effectiveThematicOpacity);
       ctx.stroke();
 
       if (layerConfig.showContourLabels && c.isMajor && c.labelPoint) {
@@ -936,45 +1705,49 @@ export async function exportReliefMapToPng300Dpi(
     ctx.globalAlpha = 1;
   }
 
-  // 4. Geometrías de estudio (polígono de superficie, trayectoria de perfil y punto seleccionado)
-  if (surfaceSelection) {
-    for (const ring of surfaceSelection.rings) {
+  // 4. Geometrías de estudio opcionales (polígono de superficie, trayectoria de perfil y punto seleccionado)
+  if (includeStudyOverlays) {
+    if (surfaceSelection) {
+      for (const ring of surfaceSelection.rings) {
+        ctx.beginPath();
+        ring.forEach(([lng, lat], idx) => {
+          const [px, py] = geoToMapXY(lat, lng);
+          if (idx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.16)';
+        ctx.fill();
+        ctx.strokeStyle = '#047857';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      }
+    }
+
+    if (profileVertices.length >= 2) {
       ctx.beginPath();
-      ring.forEach(([lng, lat], idx) => {
-        const [px, py] = geoToMapXY(lat, lng);
+      profileVertices.forEach((v, idx) => {
+        const [px, py] = geoToMapXY(v.lat, v.lng);
         if (idx === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       });
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.16)';
+      ctx.strokeStyle = '#d97706';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+    }
+
+    // Marcador de punto de análisis si cae dentro del encuadre
+    const [ptX, ptY] = geoToMapXY(selectedPoint.lat, selectedPoint.lng);
+    if (ptX >= mapX && ptX <= mapX + mapW && ptY >= mapY && ptY <= mapY + mapH) {
+      ctx.beginPath();
+      ctx.arc(ptX, ptY, 13, 0, Math.PI * 2);
+      ctx.fillStyle = '#059669';
       ctx.fill();
-      ctx.strokeStyle = '#047857';
       ctx.lineWidth = 4;
+      ctx.strokeStyle = '#ffffff';
       ctx.stroke();
     }
   }
-
-  if (profileVertices.length >= 2) {
-    ctx.beginPath();
-    profileVertices.forEach((v, idx) => {
-      const [px, py] = geoToMapXY(v.lat, v.lng);
-      if (idx === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    });
-    ctx.strokeStyle = '#d97706';
-    ctx.lineWidth = 6;
-    ctx.stroke();
-  }
-
-  // Marcador de punto de análisis
-  const [ptX, ptY] = geoToMapXY(selectedPoint.lat, selectedPoint.lng);
-  ctx.beginPath();
-  ctx.arc(ptX, ptY, 13, 0, Math.PI * 2);
-  ctx.fillStyle = '#059669';
-  ctx.fill();
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = '#ffffff';
-  ctx.stroke();
 
   // 5. Rosa de los vientos
   if (showCompassRose) {
@@ -983,12 +1756,19 @@ export async function exportReliefMapToPng300Dpi(
 
   // 6. Leyenda temática dinámica integrada dentro del mapa
   if (layerDef) {
-    const legW = 470;
-    const legH = 148;
+    const isCustomIntervals =
+      layerConfig.classificationMode === 'custom_intervals' &&
+      layerConfig.customBreaks.length >= 2 &&
+      layerConfig.activeLayer !== 'contours' &&
+      layerConfig.activeLayer !== 'hillshade' &&
+      layerConfig.activeLayer !== 'multidirectional_hillshade';
+
+    const legW = 500;
+    const legH = 158;
     const legX = mapX + mapW - legW - 28;
     const legY = mapY + mapH - legH - 28;
 
-    ctx.fillStyle = 'rgba(255,255,255,0.94)';
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 2;
     ctx.fillRect(legX, legY, legW, legH);
@@ -1004,12 +1784,29 @@ export async function exportReliefMapToPng300Dpi(
     );
 
     if (layerConfig.activeLayer === 'contours') {
-      ctx.fillStyle = '#475569';
+      const majorStep = layerConfig.contourIntervalM * layerConfig.majorContourMultiple;
+      // Muestra visual de curva maestra y secundaria
+      ctx.strokeStyle = '#5c3418';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(legX + 18, legY + 66);
+      ctx.lineTo(legX + 74, legY + 66);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#8b5e34';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(legX + 18, legY + 96);
+      ctx.lineTo(legX + 74, legY + 96);
+      ctx.stroke();
+
+      ctx.fillStyle = '#334155';
       ctx.font = '18px system-ui, sans-serif';
+      ctx.fillText(`Curva maestra (cada ${majorStep} m)`, legX + 88, legY + 72);
       ctx.fillText(
-        `Maestra cada ${layerConfig.contourIntervalM * layerConfig.majorContourMultiple} m · Secundaria cada ${layerConfig.contourIntervalM} m`,
-        legX + 18,
-        legY + 76
+        `Curva secundaria (equidistancia ${layerConfig.contourIntervalM} m)`,
+        legX + 88,
+        legY + 102
       );
     } else {
       const palette = TERRAIN_PALETTES[layerConfig.paletteId] ?? TERRAIN_PALETTES.imhof;
@@ -1017,35 +1814,91 @@ export async function exportReliefMapToPng300Dpi(
       const barY = legY + 52;
       const barW = legW - 36;
       const barH = 26;
-      const grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
-      palette.stops.forEach((s) => {
-        grad.addColorStop(s.t, `rgb(${s.r},${s.g},${s.b})`);
-      });
-      ctx.fillStyle = grad;
-      ctx.fillRect(barX, barY, barW, barH);
+
+      if (isCustomIntervals) {
+        const classes = layerConfig.customBreaks.length - 1;
+        const segW = barW / classes;
+        for (let c = 0; c < classes; c++) {
+          const t = classes === 1 ? 0.5 : c / (classes - 1);
+          const stopIdx = Math.min(
+            palette.stops.length - 1,
+            Math.max(0, Math.round(t * (palette.stops.length - 1)))
+          );
+          const st = palette.stops[stopIdx];
+          ctx.fillStyle = `rgb(${st.r},${st.g},${st.b})`;
+          ctx.fillRect(barX + c * segW, barY, segW + 0.5, barH);
+        }
+      } else {
+        const grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+        palette.stops.forEach((s) => {
+          grad.addColorStop(s.t, `rgb(${s.r},${s.g},${s.b})`);
+        });
+        ctx.fillStyle = grad;
+        ctx.fillRect(barX, barY, barW, barH);
+      }
+
       ctx.strokeStyle = '#64748b';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(barX, barY, barW, barH);
 
-      const minV = layerConfig.domainMin ?? layerDef.defaultDomain[0];
-      const maxV = layerConfig.domainMax ?? layerDef.defaultDomain[1];
-      const midV = (minV + maxV) / 2;
-
       ctx.fillStyle = '#334155';
-      ctx.font = 'bold 18px ui-monospace, monospace';
-      ctx.textAlign = 'left';
-      ctx.fillText(`${minV}`, barX, barY + 50);
-      ctx.textAlign = 'center';
-      ctx.fillText(`${Number(midV.toFixed(1))}`, barX + barW / 2, barY + 50);
-      ctx.textAlign = 'right';
-      ctx.fillText(`${maxV}`, barX + barW, barY + 50);
+      ctx.font = 'bold 17px ui-monospace, monospace';
+
+      if (layerConfig.activeLayer === 'aspect') {
+        const labels = ['N 0°', 'E 90°', 'S 180°', 'O 270°', 'N 360°'];
+        labels.forEach((lbl, idx) => {
+          const x = barX + (idx / (labels.length - 1)) * barW;
+          ctx.textAlign =
+            idx === 0 ? 'left' : idx === labels.length - 1 ? 'right' : 'center';
+          ctx.fillText(lbl, x, barY + 50);
+        });
+      } else if (
+        layerConfig.activeLayer === 'hillshade' ||
+        layerConfig.activeLayer === 'multidirectional_hillshade'
+      ) {
+        ctx.textAlign = 'left';
+        ctx.fillText('Sombra', barX, barY + 50);
+        ctx.textAlign = 'center';
+        ctx.font = '15px system-ui, sans-serif';
+        ctx.fillText(
+          layerConfig.activeLayer === 'hillshade'
+            ? `Azimut ${layerConfig.hillshadeAzimuth}° · Elev. ${layerConfig.hillshadeAltitude}°`
+            : 'Iluminación 4 azimuts (225°–360°)',
+          barX + barW / 2,
+          barY + 50
+        );
+        ctx.textAlign = 'right';
+        ctx.font = 'bold 17px ui-monospace, monospace';
+        ctx.fillText('Iluminado', barX + barW, barY + 50);
+      } else if (isCustomIntervals) {
+        const breaks = layerConfig.customBreaks;
+        const maxTicks = Math.min(breaks.length, 6);
+        for (let i = 0; i < maxTicks; i++) {
+          const bIdx = Math.round((i / (maxTicks - 1)) * (breaks.length - 1));
+          const x = barX + (bIdx / (breaks.length - 1)) * barW;
+          ctx.textAlign =
+            i === 0 ? 'left' : i === maxTicks - 1 ? 'right' : 'center';
+          ctx.fillText(`${breaks[bIdx]}`, x, barY + 50);
+        }
+      } else {
+        const minV = layerConfig.domainMin ?? layerDef.defaultDomain[0];
+        const maxV = layerConfig.domainMax ?? layerDef.defaultDomain[1];
+        const midV = (minV + maxV) / 2;
+
+        ctx.textAlign = 'left';
+        ctx.fillText(`${minV}`, barX, barY + 50);
+        ctx.textAlign = 'center';
+        ctx.fillText(`${Number(midV.toFixed(1))}`, barX + barW / 2, barY + 50);
+        ctx.textAlign = 'right';
+        ctx.fillText(`${maxV}`, barX + barW, barY + 50);
+      }
     }
 
     ctx.textAlign = 'left';
     ctx.fillStyle = '#64748b';
     ctx.font = '15px system-ui, sans-serif';
     ctx.fillText(
-      `Opacidad: ${Math.round(layerConfig.opacity * 100)}% · Res.: ~${(demMeta.approxResolutionMeters ?? webMercatorMetersPerPixel(viewport.center.lat, zoom)).toFixed(1)} m/px`,
+      `Opacidad: ${Math.round(effectiveThematicOpacity * 100)}% · Res. MDE: ${demModelResolutionShort}`,
       legX + 18,
       legY + legH - 16
     );
@@ -1105,17 +1958,17 @@ export async function exportReliefMapToPng300Dpi(
   if (showScaleAndMetadata) {
     const footY = mapY + mapH + 56;
     const widthM = haversineDistanceMeters(
-      viewport.center.lat,
+      exportCenter.lat,
       exportBounds.west,
-      viewport.center.lat,
+      exportCenter.lat,
       exportBounds.east
     );
     const targetScaleM = widthM * 0.18;
-    const niceSteps = [100, 250, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000];
+    const niceSteps = [50, 100, 250, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000];
     const barM = niceSteps.reduce((prev, curr) =>
       Math.abs(curr - targetScaleM) < Math.abs(prev - targetScaleM) ? curr : prev
     );
-    const barPx = Math.max(120, Math.min(480, (barM / widthM) * mapW));
+    const barPx = Math.max(120, Math.min(480, (barM / Math.max(1, widthM)) * mapW));
 
     // Escala gráfica alternada
     ctx.fillStyle = '#0f172a';
@@ -1134,30 +1987,41 @@ export async function exportReliefMapToPng300Dpi(
     ctx.fillText(barM >= 1000 ? `${barM / 1000} km` : `${barM} m`, mapX + barPx, footY + 52);
 
     ctx.textAlign = 'left';
-    ctx.font = '20px system-ui, sans-serif';
-    ctx.fillStyle = '#334155';
+    ctx.font = '600 19px system-ui, sans-serif';
+    ctx.fillStyle = '#0f172a';
     ctx.fillText(
-      `SRC: ${demMeta.crsCode} (${demMeta.crsName}) · Resolución espacial: ~${(demMeta.approxResolutionMeters ?? webMercatorMetersPerPixel(viewport.center.lat, zoom)).toFixed(1)} m/píxel`,
+      `Fuente del MDE: ${demModelSource}  ·  Resolución del MDE: ${demModelResolution}`,
       mapX + barPx + 42,
-      footY + 26
+      footY + 24
     );
-    ctx.font = '18px system-ui, sans-serif';
+    ctx.font = '17px system-ui, sans-serif';
     ctx.fillStyle = '#64748b';
+    const baseFooterPart = includeBasemap
+      ? `  ·  ${effectiveBase.attributionText}`
+      : '';
     ctx.fillText(
-      `Atribución: ${demMeta.attribution} | ${effectiveBase.attributionText}`,
+      `SRC: ${demMeta.crsCode} (${demMeta.crsName})${baseFooterPart}  ·  R. Gámez-Pastrana — Universidad Veracruzana`,
       mapX + barPx + 42,
-      footY + 56
+      footY + 54
     );
   }
 
-  await new Promise<void>((resolve, reject) => {
+  // Codificar PNG e inyectar bloque pHYs real de 300 o 600 DPI (11,811 o 23,622 px/m)
+  const rawBlob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (!blob) {
         reject(new Error('No fue posible codificar la imagen PNG.'));
         return;
       }
-      triggerBlobDownload(blob, `mapa_relieve_${layerConfig.activeLayer}_${formatDateTag()}.png`);
-      resolve();
+      resolve(blob);
     }, 'image/png');
   });
+
+  const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
+  const pngWithDpi = injectPngDpi(rawBytes, effectiveDpi);
+  const finalBlob = new Blob([pngWithDpi], { type: 'image/png' });
+  triggerBlobDownload(
+    finalBlob,
+    `mapa_relieve_${layerConfig.activeLayer}_${effectiveDpi}dpi_${formatDateTag()}.png`
+  );
 }

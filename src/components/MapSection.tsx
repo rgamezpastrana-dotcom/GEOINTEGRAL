@@ -86,6 +86,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
   const [exportCompass, setExportCompass] = useState(true);
   const [exportMetadata, setExportMetadata] = useState(true);
   const [exportGridFormat, setExportGridFormat] = useState<'dms' | 'dd'>('dms');
+  const [exportDpi, setExportDpi] = useState<300 | 600>(300);
 
   const handleViewChange = useCallback(
     (view: MapViewportSnapshot) => {
@@ -132,6 +133,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
           showCompassRose: exportCompass,
           showScaleAndMetadata: exportMetadata,
           gridFormat: exportGridFormat,
+          dpi: exportDpi,
         });
       } else {
         const { exportMapToPng300Dpi } = await import('../utils/exportMapPng');
@@ -146,6 +148,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
           showCompassRose: exportCompass,
           showScaleAndMetadata: exportMetadata,
           gridFormat: exportGridFormat,
+          dpi: exportDpi,
         });
       }
       setShowExportPanel(false);
@@ -272,14 +275,14 @@ export const MapSection: React.FC<MapSectionProps> = ({
               }}
               disabled={isExportingPng}
               className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 border border-slate-700 transition shadow-xs"
-              title="Exportar el mapa visible en PNG de alta resolución (300 DPI) con estrella de orientación y cuadrícula de coordenadas"
+              title="Exportar el mapa visible en PNG de alta resolución (300 o 600 DPI) con estrella de orientación y cuadrícula de coordenadas"
             >
               {isExportingPng ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
               ) : (
                 <ImageDown className="w-3.5 h-3.5 text-emerald-400" />
               )}
-              <span>{isExportingPng ? 'Exportando...' : 'PNG 300 DPI'}</span>
+              <span>{isExportingPng ? 'Exportando...' : `PNG ${exportDpi} DPI`}</span>
             </button>
 
             {showExportPanel && (
@@ -291,7 +294,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
                       <span>Exportar Mapa Cartográfico</span>
                     </h3>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      Lámina PNG en alta resolución para impresión (300 DPI)
+                      Lámina PNG en alta resolución para impresión ({exportDpi} DPI)
                     </p>
                   </div>
                   <button
@@ -324,6 +327,40 @@ export const MapSection: React.FC<MapSectionProps> = ({
                 </div>
 
                 <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 pb-1">
+                    <span className="text-slate-700 font-medium">Resolución de impresión</span>
+                    <div
+                      className="flex rounded-md bg-slate-100 border border-slate-200 p-0.5 font-medium text-[11px]"
+                      role="group"
+                      aria-label="Resolución de exportación PNG en DPI"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={exportDpi === 300}
+                        onClick={() => setExportDpi(300)}
+                        className={`px-2 py-0.5 rounded transition ${
+                          exportDpi === 300
+                            ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        300 DPI
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={exportDpi === 600}
+                        onClick={() => setExportDpi(600)}
+                        className={`px-2 py-0.5 rounded transition ${
+                          exportDpi === 600
+                            ? 'bg-emerald-600 text-white shadow-xs font-semibold'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        600 DPI
+                      </button>
+                    </div>
+                  </div>
+
                   <label className="flex items-center justify-between cursor-pointer select-none">
                     <span className="flex items-center gap-2 text-slate-700 font-medium">
                       <Grid3x3 className="w-3.5 h-3.5 text-emerald-600" />
@@ -437,7 +474,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
                   ) : (
                     <>
                       <ImageDown className="w-4 h-4" />
-                      <span>Descargar PNG (300 DPI)</span>
+                      <span>Descargar PNG ({exportDpi} DPI)</span>
                     </>
                   )}
                 </button>

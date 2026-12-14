@@ -12,6 +12,7 @@ import {
 import { getFullDMS } from './geo';
 
 export type ExportMapLayerType = OpenBasemapId;
+export type ExportPngDpi = 300 | 600;
 
 export interface MapViewportSnapshot {
   center: Coordinates;
@@ -35,6 +36,7 @@ export interface ExportMapPngOptions {
   showCompassRose?: boolean;
   showScaleAndMetadata?: boolean;
   gridFormat?: 'dms' | 'dd';
+  dpi?: ExportPngDpi;
 }
 
 export type MapExportErrorCode =
@@ -90,7 +92,7 @@ function crc32(bytes: Uint8Array): number {
  * Inserta o reemplaza el bloque pHYs en un PNG para fijar exactamente 300 DPI
  * (11,811 píxeles por metro en ejes X e Y, unidad = metro).
  */
-function injectPngDpi(pngBytes: Uint8Array, dpi = 300): Uint8Array {
+export function injectPngDpi(pngBytes: Uint8Array, dpi = 300): Uint8Array {
   if (pngBytes.length < 33 || pngBytes[0] !== 0x89 || pngBytes[1] !== 0x50) {
     return pngBytes;
   }
@@ -257,8 +259,21 @@ async function renderVectorBasemapToCanvas(params: {
   mapY: number;
   mapW: number;
   mapH: number;
+  outputScale?: number;
 }): Promise<void> {
-  const { ctx, basemapId, styleUrl, centerMerc, tileZoom, spanXAtZ, mapX, mapY, mapW, mapH } = params;
+  const {
+    ctx,
+    basemapId,
+    styleUrl,
+    centerMerc,
+    tileZoom,
+    spanXAtZ,
+    mapX,
+    mapY,
+    mapW,
+    mapH,
+    outputScale = 1,
+  } = params;
 
   if (!isWebGLSupported()) {
     throw new MapExportError(
@@ -270,16 +285,19 @@ async function renderVectorBasemapToCanvas(params: {
   }
 
   const maxTex = getWebGLMaxTextureSize();
-  const safeMaxDim = maxTex > 0 ? Math.min(maxTex, 4096) : 4096;
+  const maxDimCap = outputScale > 1 ? 6144 : 4096;
+  const safeMaxDim = maxTex > 0 ? Math.min(maxTex, maxDimCap) : 4096;
 
   // Escala física efectiva respetando límites de textura WebGL sin perder nitidez de impresión
-  const maxTargetDim = Math.max(mapW, mapH);
+  const targetW = mapW * outputScale;
+  const targetH = mapH * outputScale;
+  const maxTargetDim = Math.max(targetW, targetH);
   const physicalScale = maxTargetDim > safeMaxDim ? safeMaxDim / maxTargetDim : 1;
-  const physicalW = Math.max(512, Math.round(mapW * physicalScale));
-  const physicalH = Math.max(384, Math.round(mapH * physicalScale));
+  const physicalW = Math.max(512, Math.round(targetW * physicalScale));
+  const physicalH = Math.max(384, Math.round(targetH * physicalScale));
 
-  // Usar pixelRatio=2 para obtener trazos y etiquetas nítidas proporcionales a 300 DPI
-  const pixelRatio = physicalW >= 1800 ? 2 : 1.5;
+  // Usar pixelRatio alto para obtener trazos y etiquetas nítidas proporcionales a 300/600 DPI
+  const pixelRatio = outputScale > 1 ? 3 : physicalW >= 1800 ? 2 : 1.5;
   const renderCssW = Math.round(physicalW / pixelRatio);
   const renderCssH = Math.round(physicalH / pixelRatio);
 
@@ -855,9 +873,11 @@ export async function renderCartographicMapCanvas(
   const MAP_W = CANVAS_W - MARGIN_LEFT - MARGIN_RIGHT;
   const MAP_H = CANVAS_H - MARGIN_TOP - MARGIN_BOTTOM;
 
+  const dpiScale = Math.max(1, targetDpi / 300);
+
   const canvas = document.createElement('canvas');
-  canvas.width = CANVAS_W;
-  canvas.height = CANVAS_H;
+  canvas.width = Math.round(CANVAS_W * dpiScale);
+  canvas.height = Math.round(CANVAS_H * dpiScale);
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new MapExportError(
@@ -867,6 +887,8 @@ export async function renderCartographicMapCanvas(
       ['osm']
     );
   }
+
+  ctx.scale(dpiScale, dpiScale);
 
   // Fondo blanco puro de lámina cartográfica
   ctx.fillStyle = '#ffffff';
@@ -892,7 +914,7 @@ export async function renderCartographicMapCanvas(
   }
 
   // Calcular zoom de trabajo óptimo respetando políticas de uso de servidores ráster/DEM
-  const desiredScaleFactor = MAP_W / worldSpanX;
+  const desiredScaleFactor = (MAP_W * dpiScale) / worldSpanX;
   const zoomBoost = Math.log2(desiredScaleFactor);
   const maxAllowedTileZoom =
     basemap.kind === 'raster' || basemap.kind === 'hypsometric'
@@ -935,7 +957,11 @@ export async function renderCartographicMapCanvas(
   let layout = computeTileBounds(tileZoom);
   // Tope conservador para respetar políticas de uso de teselas abiertas (OSM/DEM/EOX)
   const maxTilesBudget =
-    basemap.kind === 'raster' || basemap.kind === 'hypsometric' ? 64 : 128;
+    basemap.kind === 'raster' || basemap.kind === 'hypsometric'
+      ? dpiScale > 1
+        ? 96
+        : 64
+      : 128;
   while (layout.tileCount > maxTilesBudget && tileZoom > 2) {
     tileZoom -= 1;
     layout = computeTileBounds(tileZoom);
@@ -978,6 +1004,7 @@ export async function renderCartographicMapCanvas(
       mapY: MAP_Y,
       mapW: MAP_W,
       mapH: MAP_H,
+      outputScale: dpiScale,
     });
   } else if (basemap.kind === 'hypsometric' && basemap.buildTileUrl) {
     ctx.fillStyle = '#e5ece0';
@@ -1275,7 +1302,8 @@ export async function renderCartographicMapCanvas(
     const metersPerTilePx =
       (156543.03392 * Math.cos((centerLat * Math.PI) / 180)) / Math.pow(2, tileZoom);
     const metersPerCanvasPx = metersPerTilePx / layout.pxScale;
-    drawScaleBar(ctx, MAP_X + 36, MAP_Y + MAP_H - 36, metersPerCanvasPx, targetDpi);
+    // El sistema de coordenadas lógicas está fijado a 300 px/pulgada (escalado por ctx.scale a 600 DPI)
+    drawScaleBar(ctx, MAP_X + 36, MAP_Y + MAP_H - 36, metersPerCanvasPx, 300);
 
     if (basemap.kind === 'hypsometric') {
       drawHypsometricLegend(ctx, MAP_X + MAP_W - 36, MAP_Y + MAP_H - 36, compactLayout);
@@ -1413,16 +1441,20 @@ export async function renderCartographicMapCanvas(
     ctx.font = '700 22px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillText(
-      'Sistema de Referencia: WGS84 (EPSG:4326 / Web Mercator EPSG:3857)',
-      MAP_X - framePad,
-      footerTopY + 18
-    );
+    const demFooterLine =
+      basemap.kind === 'hypsometric'
+        ? 'Sistema de Referencia: WGS84 (EPSG:4326 / EPSG:3857)  ·  Fuente MDE: AWS Terrain Tiles (SRTM/GMTED/ETOPO1)  ·  Resolución MDE: ~30 m (global)'
+        : 'Sistema de Referencia: WGS84 (EPSG:4326 / Web Mercator EPSG:3857)';
+    ctx.fillText(demFooterLine, MAP_X - framePad, footerTopY + 18);
 
     ctx.fillStyle = '#475569';
     ctx.font = '500 19px system-ui, -apple-system, sans-serif';
+    const elevSourceNote =
+      basemap.kind !== 'hypsometric' && report?.elevation?.source
+        ? `  •  MDE altitud: ${report.elevation.source} (~30–90 m)`
+        : '';
     ctx.fillText(
-      `${basemap.attributionText}  •  Cuadrícula (${gridFormat === 'dms' ? 'GMS' : 'Grados Decimales'})`,
+      `${basemap.attributionText}${elevSourceNote}  •  Cuadrícula (${gridFormat === 'dms' ? 'GMS' : 'Grados Decimales'})`,
       MAP_X - framePad,
       footerTopY + 52
     );
@@ -1504,17 +1536,19 @@ export async function renderMapDataUrlForPdf(
 }
 
 /**
- * Exporta una lámina cartográfica PNG de 10" × 7" a 300 DPI reales (3000 × 2100 px)
- * con metadatos pHYs exactos y soporte para capas ráster, hipsométrica y vectorial OpenFreeMap.
+ * Exporta una lámina cartográfica PNG de 10" × 7" a 300 DPI (3000 × 2100 px) o
+ * 600 DPI (6000 × 4200 px) reales con metadatos pHYs exactos y soporte para capas
+ * ráster, hipsométrica y vectorial OpenFreeMap.
  */
 export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promise<void> {
   const { report, selectedPoint } = options;
+  const effectiveDpi: ExportPngDpi = options.dpi === 600 ? 600 : 300;
 
   const { canvas } = await renderCartographicMapCanvas({
     ...options,
     canvasWidth: 3000,
     canvasHeight: 2100,
-    targetDpi: 300,
+    targetDpi: effectiveDpi,
     compactLayout: false,
   });
 
@@ -1538,7 +1572,7 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
   }
 
   const rawBuffer = await rawBlob.arrayBuffer();
-  const dpiPngBytes = injectPngDpi(new Uint8Array(rawBuffer), 300);
+  const dpiPngBytes = injectPngDpi(new Uint8Array(rawBuffer), effectiveDpi);
   const finalBlob = new Blob([dpiPngBytes], { type: 'image/png' });
 
   const safeName = (
@@ -1550,7 +1584,7 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
     .replace(/^_+|_+$/g, '')
     .toLowerCase();
 
-  const fileName = `mapa_300dpi_${safeName || 'territorio'}.png`;
+  const fileName = `mapa_${effectiveDpi}dpi_${safeName || 'territorio'}.png`;
   const url = URL.createObjectURL(finalBlob);
   const link = document.createElement('a');
   link.href = url;

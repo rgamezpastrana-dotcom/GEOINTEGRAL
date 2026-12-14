@@ -164,10 +164,11 @@ export async function renderThematicOverlayCanvas(
   signal?: AbortSignal
 ): Promise<RenderedThematicCanvas | null> {
   if (config.activeLayer === 'none') return null;
+  if (sourceType === 'local-geotiff' && !localDem) return null;
 
   const region =
-    sourceType === 'local-geotiff' && localDem
-      ? await localDem.extractRegionPadded(bounds, maxPixels, { allowVisualPreviewScale: true })
+    sourceType === 'local-geotiff'
+      ? await localDem!.extractRegionPadded(bounds, maxPixels, { allowVisualPreviewScale: true })
       : await extractTerrariumRegionPadded(bounds, maxPixels, 13, undefined, signal);
 
   if (!region || signal?.aborted) return null;

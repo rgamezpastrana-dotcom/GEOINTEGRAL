@@ -587,6 +587,7 @@ export default function App() {
           <ReliefModule
             coordinates={coordinates}
             viewport={mapViewport}
+            mapType={activeBasemap}
             sourceType={relief.sourceType}
             onSourceTypeChange={relief.setSourceType}
             sourceMetadata={relief.sourceMetadata}
@@ -638,7 +639,7 @@ export default function App() {
             </span>
             <span className="hidden sm:inline text-slate-600">•</span>
             <span className="text-slate-300">
-              Coordenadas y Análisis Territorial (UTM WGS84 / Enriqueta García)
+              Análisis Territorial (UTM WGS84 / Enriqueta García)
             </span>
           </div>
           <div className="flex flex-col sm:flex-row items-center gap-2.5">

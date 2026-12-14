@@ -86,7 +86,7 @@ Clima: ${report.climate.annualMeanTemp}°C promedio, ${report.climate.annualPrec
           <div>
             <div className="flex items-center space-x-2 flex-wrap gap-y-1">
               <h1 className="text-lg font-bold tracking-tight text-white">
-                Coordenadas y Análisis Territorial
+                Análisis Territorial
               </h1>
               <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                 WGS84 & UTM
