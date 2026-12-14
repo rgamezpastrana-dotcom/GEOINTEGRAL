@@ -88,6 +88,8 @@ export function createLeafletThematicGridLayer(
               hillshadeAltitude: config.hillshadeAltitude,
               contourIntervalM: config.contourIntervalM,
               majorContourMultiple: config.majorContourMultiple,
+              roughnessVariant: config.roughnessVariant,
+              tpiRadiusCells: config.tpiRadiusCells,
             },
             ac.signal
           );
@@ -168,7 +170,10 @@ export async function renderThematicOverlayCanvas(
 
   const region =
     sourceType === 'local-geotiff'
-      ? await localDem!.extractRegionPadded(bounds, maxPixels, { allowVisualPreviewScale: true })
+      ? await localDem!.extractRegionPadded(bounds, maxPixels, {
+          allowVisualPreviewScale: true,
+          preserveNativeProjectedGrid: false,
+        })
       : await extractTerrariumRegionPadded(bounds, maxPixels, 13, undefined, signal);
 
   if (!region || signal?.aborted) return null;
@@ -192,6 +197,8 @@ export async function renderThematicOverlayCanvas(
       hillshadeAltitude: config.hillshadeAltitude,
       contourIntervalM: config.contourIntervalM,
       majorContourMultiple: config.majorContourMultiple,
+      roughnessVariant: config.roughnessVariant,
+      tpiRadiusCells: config.tpiRadiusCells,
     },
     signal
   );

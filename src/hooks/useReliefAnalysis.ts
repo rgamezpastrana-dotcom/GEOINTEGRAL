@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Coordinates } from '../types';
 import type {
+  AnalysisResolutionZoom,
   ElevationSourceType,
   MapFitBoundsRequest,
   PointMorphometryResult,
+  ProfileAnalysisMode,
   ProfileSamplePoint,
   ReliefStatusFeedback,
   SurfaceAnalysisResult,
@@ -43,6 +45,8 @@ const DEFAULT_LAYER_CONFIG: TerrainLayerConfig = {
   showContourLabels: true,
   hillshadeAzimuth: 315,
   hillshadeAltitude: 45,
+  roughnessVariant: 'tri_riley',
+  tpiRadiusCells: 1,
 };
 
 const DEFAULT_3D_CONFIG: Terrain3DConfig = {
@@ -80,6 +84,12 @@ export function useReliefAnalysis(
   const [viewMode, setViewMode] = useState<TerrainMapViewMode>('2d');
   const [terrain3DConfig, setTerrain3DConfig] = useState<Terrain3DConfig>(DEFAULT_3D_CONFIG);
 
+  // Resolución de análisis desacoplada del zoom visual del mapa
+  const [analysisZoom, setAnalysisZoom] = useState<AnalysisResolutionZoom>('auto');
+  // Modalidad e intervalo de muestreo explícito (m) para perfiles topográficos
+  const [profileMode, setProfileMode] = useState<ProfileAnalysisMode>('detailed');
+  const [profileIntervalM, setProfileIntervalM] = useState<number | null>(null);
+
   const [activeTool, setActiveTool] = useState<TerrainInteractionTool>('point');
   const [circleRadiusM, setCircleRadiusM] = useState<number>(1500);
   const [draftVertices, setDraftVertices] = useState<Coordinates[]>([]);
@@ -111,12 +121,16 @@ export function useReliefAnalysis(
   const [profileHoverCoord, setProfileHoverCoord] = useState<Coordinates | null>(null);
   const profileAbortRef = useRef<AbortController | null>(null);
 
+  // Nota: viewport se conserva en la firma por compatibilidad, pero la resolución de análisis
+  // ya NO depende de viewport.zoom para garantizar reproducibilidad independiente del encuadre.
+  void viewport;
+
   const sourceMetadata = useMemo(() => {
     if (sourceType === 'local-geotiff' && localDem) {
       return localDem.metadata;
     }
-    return getAwsTerrariumMetadata(coordinates.lat, Math.max(11, Math.min(14, Math.round(viewport.zoom || 13))));
-  }, [sourceType, localDem, coordinates.lat, viewport.zoom]);
+    return getAwsTerrariumMetadata(coordinates.lat, analysisZoom);
+  }, [sourceType, localDem, coordinates.lat, analysisZoom]);
 
   const handleLayerConfigChange = useCallback((patch: Partial<TerrainLayerConfig>) => {
     setLayerConfig((prev) => ({ ...prev, ...patch }));
@@ -143,7 +157,7 @@ export function useReliefAnalysis(
     setTerrain3DConfig((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  // Recalcular consulta puntual automáticamente cuando el módulo de relieve está activo
+  // Recalcular consulta puntual automáticamente usando la resolución de análisis explícita (independiente del zoom visual)
   const refreshPointQuery = useCallback(async () => {
     if (pointAbortRef.current) pointAbortRef.current.abort();
     const ac = new AbortController();
@@ -155,18 +169,28 @@ export function useReliefAnalysis(
         : null
     );
 
-    const zoomForQuery = Math.max(12, Math.min(14, Math.round(viewport.zoom || 13)));
     const res = await queryPointMorphometry(
       coordinates,
       sourceType,
       localDem,
-      zoomForQuery,
-      ac.signal
+      analysisZoom,
+      ac.signal,
+      {
+        roughnessVariant: layerConfig.roughnessVariant,
+        tpiRadiusCells: layerConfig.tpiRadiusCells,
+      }
     );
     if (!ac.signal.aborted) {
       setPointResult(res);
     }
-  }, [coordinates, sourceType, localDem, viewport.zoom]);
+  }, [
+    coordinates,
+    sourceType,
+    localDem,
+    analysisZoom,
+    layerConfig.roughnessVariant,
+    layerConfig.tpiRadiusCells,
+  ]);
 
   useEffect(() => {
     if (!isReliefModuleActive) return;
@@ -205,7 +229,12 @@ export function useReliefAnalysis(
           (pct) => {
             if (!ac.signal.aborted) setSurfaceProgress(pct);
           },
-          ac.signal
+          ac.signal,
+          {
+            analysisZoom,
+            roughnessVariant: layerConfig.roughnessVariant,
+            tpiRadiusCells: layerConfig.tpiRadiusCells,
+          }
         );
         if (!ac.signal.aborted) {
           setSurfaceResult(res);
@@ -220,16 +249,29 @@ export function useReliefAnalysis(
             geometryLabel: selection.label,
             areaKm2: 0,
             areaHa: 0,
+            rasterCoveredAreaKm2: 0,
+            validDataAreaKm2: 0,
+            validCoveragePercent: 0,
+            polygonCount: selection.polygons?.length ?? selection.rings.length,
+            holeCount: selection.polygons?.reduce((a, p) => a + p.holes.length, 0) ?? 0,
             totalPixels: 0,
             validPixels: 0,
             noDataPixels: 0,
+            completeWindowPixels: 0,
+            partialEdgePixels: 0,
+            nativeResolutionMeters: sourceMetadata.nativeResolutionMeters ?? null,
             cellSizeMeters: 0,
+            verticalAccuracyNote: sourceMetadata.verticalAccuracyNote,
             sourceName: sourceMetadata.name,
             crsLabel: sourceMetadata.crsCode,
+            roughnessVariant: layerConfig.roughnessVariant,
+            tpiRadiusCells: layerConfig.tpiRadiusCells,
             elevationStats: null,
             slopeDegStats: null,
             slopePctMean: null,
             triStats: null,
+            triRileyStats: null,
+            triRmsStats: null,
             tpiMean: null,
             elevationHistogram: [],
             slopeDistribution: [],
@@ -248,8 +290,22 @@ export function useReliefAnalysis(
         }
       }
     },
-    [sourceType, localDem, layerConfig.activeLayer, sourceMetadata]
+    [
+      sourceType,
+      localDem,
+      layerConfig.activeLayer,
+      layerConfig.roughnessVariant,
+      layerConfig.tpiRadiusCells,
+      analysisZoom,
+      sourceMetadata,
+    ]
   );
+
+  const rerunSurfaceAnalysis = useCallback(() => {
+    if (surfaceSelection) {
+      void executeSurfaceAnalysis(surfaceSelection);
+    }
+  }, [surfaceSelection, executeSurfaceAnalysis]);
 
   const cancelSurfaceAnalysis = useCallback(() => {
     surfaceAbortRef.current?.abort();
@@ -267,10 +323,16 @@ export function useReliefAnalysis(
 
   // Ejecutar perfil topográfico en Web Worker
   const executeProfileAnalysis = useCallback(
-    async (vertices: Coordinates[]) => {
+    async (
+      vertices: Coordinates[],
+      override?: { mode?: ProfileAnalysisMode; intervalMeters?: number | null }
+    ) => {
       if (profileAbortRef.current) profileAbortRef.current.abort();
       const ac = new AbortController();
       profileAbortRef.current = ac;
+
+      const effMode = override?.mode ?? profileMode;
+      const effInterval = override && 'intervalMeters' in override ? override.intervalMeters ?? null : profileIntervalM;
 
       setProfileVertices(vertices);
       setIsComputingProfile(true);
@@ -286,7 +348,12 @@ export function useReliefAnalysis(
           (pct) => {
             if (!ac.signal.aborted) setProfileProgress(pct);
           },
-          ac.signal
+          ac.signal,
+          {
+            mode: effMode,
+            intervalMeters: effInterval,
+            analysisZoom,
+          }
         );
         if (!ac.signal.aborted) {
           setProfileResult(res);
@@ -303,6 +370,13 @@ export function useReliefAnalysis(
             segments: [],
             totalHorizontalM: 0,
             total3DM: 0,
+            validHorizontalM: 0,
+            missingElevationHorizontalM: 0,
+            missingElevationSegmentsCount: 0,
+            profileMode: effMode,
+            requestedIntervalM: effInterval,
+            actualSpacingM: 0,
+            totalSamplesCount: 0,
             minElevationM: null,
             maxElevationM: null,
             elevationGainM: 0,
@@ -312,6 +386,7 @@ export function useReliefAnalysis(
             maxSlopeDeg: null,
             validSamplesCount: 0,
             noDataSamplesCount: 0,
+            nativeResolutionMeters: sourceMetadata.nativeResolutionMeters ?? null,
             cellSizeMeters: 0,
             sourceName: sourceMetadata.name,
             crsLabel: sourceMetadata.crsCode,
@@ -327,7 +402,16 @@ export function useReliefAnalysis(
         }
       }
     },
-    [sourceType, localDem, sourceMetadata]
+    [sourceType, localDem, sourceMetadata, profileMode, profileIntervalM, analysisZoom]
+  );
+
+  const rerunProfileAnalysis = useCallback(
+    (override?: { mode?: ProfileAnalysisMode; intervalMeters?: number | null }) => {
+      if (profileVertices.length >= 2) {
+        void executeProfileAnalysis(profileVertices, override);
+      }
+    },
+    [profileVertices, executeProfileAnalysis]
   );
 
   const cancelProfileAnalysis = useCallback(() => {
@@ -637,6 +721,12 @@ export function useReliefAnalysis(
     layerConfig,
     handleLayerConfigChange,
     handleSelectLayer,
+    analysisZoom,
+    setAnalysisZoom,
+    profileMode,
+    setProfileMode,
+    profileIntervalM,
+    setProfileIntervalM,
     viewMode,
     setViewMode,
     terrain3DConfig,
@@ -660,12 +750,14 @@ export function useReliefAnalysis(
     surfaceResult,
     isAnalyzingSurface,
     surfaceProgress,
+    rerunSurfaceAnalysis,
     cancelSurfaceAnalysis,
     clearSurfaceAnalysis,
     profileVertices,
     profileResult,
     isComputingProfile,
     profileProgress,
+    rerunProfileAnalysis,
     cancelProfileAnalysis,
     clearProfileAnalysis,
     profileHoverCoord,

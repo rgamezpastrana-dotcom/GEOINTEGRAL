@@ -85,10 +85,10 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                 <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                   Köppen Modificado E. García
                 </span>
-                {dv && dv.status === 'full_concordance' && (
+                {dv && dv.stationSource && (
                   <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 flex items-center gap-1">
                     <ShieldCheck className="w-3 h-3 text-blue-600" />
-                    Doble Verificación Conforme
+                    Comparación climática con estación de referencia
                   </span>
                 )}
               </div>
@@ -122,7 +122,7 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
               }`}
             >
               <ShieldCheck className="w-3.5 h-3.5 text-blue-600" />
-              <span>Doble Verificación (SMN)</span>
+              <span>Estación de Referencia</span>
             </button>
             <button
               id="tab-climogram-btn"
@@ -195,15 +195,15 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                 </div>
               </div>
 
-              {/* Acceso directo a Doble Verificación */}
+              {/* Acceso directo a Comparación climática con estación de referencia */}
               {dv && dv.stationSource && (
                 <div className="mt-3 pt-3 border-t border-amber-200/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                   <div className="flex items-center space-x-2 text-slate-700">
                     <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span>
-                      Estación SMN más cercana:{' '}
+                      Estación de referencia (catálogo interno):{' '}
                       <strong className="text-slate-900">{dv.stationSource.stationName}</strong> ({dv.stationSource.state}) a {dv.stationSource.distanceKm} km.
-                      Fórmula oficial: <span className="font-mono font-bold text-amber-900">{dv.stationSource.officialFormula}</span>
+                      Clave de referencia: <span className="font-mono font-bold text-amber-900">{dv.stationSource.officialFormula}</span>
                     </span>
                   </div>
                   <button
@@ -211,7 +211,7 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                     onClick={() => setActiveTab('verification')}
                     className="text-emerald-700 font-semibold hover:text-emerald-800 hover:underline flex items-center gap-1 shrink-0"
                   >
-                    <span>Ver informe de doble verificación</span>
+                    <span>Ver comparación climática</span>
                     <span>→</span>
                   </button>
                 </div>
@@ -353,40 +353,97 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
           </div>
         )}
 
-        {/* CONTENIDO DE PESTAÑA 2: DOBLE VERIFICACIÓN OFICIAL (SMN / NASA) */}
+        {/* CONTENIDO DE PESTAÑA 2: COMPARACIÓN CLIMÁTICA CON ESTACIÓN DE REFERENCIA */}
         {activeTab === 'verification' && dv && (
           <div className="space-y-4">
-            {/* Dictamen de Doble Verificación */}
-            <div className="p-4 rounded-xl bg-gradient-to-br from-blue-50 via-slate-50 to-emerald-50 border border-blue-200 shadow-xs">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start space-x-3">
-                  <div className="p-2.5 bg-blue-600 text-white rounded-xl shadow-xs">
-                    <ShieldCheck className="w-6 h-6" />
+            {/* Encabezado de Comparación (categórica vs. cuantitativa, sin puntuaciones arbitrarias) */}
+            <div className="p-4 rounded-xl bg-gradient-to-br from-blue-50 via-slate-50 to-emerald-50 border border-blue-200 shadow-xs space-y-3">
+              <div className="flex items-start space-x-3">
+                <div className="p-2.5 bg-blue-600 text-white rounded-xl shadow-xs shrink-0">
+                  <ShieldCheck className="w-6 h-6" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] font-bold tracking-wider uppercase text-blue-700 bg-blue-100 px-2 py-0.5 rounded">
+                    Comparación climática con estación de referencia
+                  </span>
+                  <h3 className="text-base font-bold text-slate-900 mt-1">
+                    {dv.verdictTitle}
+                  </h3>
+                  <p className="text-xs text-slate-700 mt-1 leading-relaxed">
+                    {dv.verdictDescription}
+                  </p>
+                </div>
+              </div>
+
+              {/* Separación explícita: Coincidencia categórica vs. Diferencias cuantitativas */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-2 border-t border-blue-200/70">
+                <div className="bg-white p-3 rounded-lg border border-slate-200 text-xs">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                    1. Coincidencia Categórica (Grupo Climático)
                   </div>
-                  <div>
-                    <span className="text-[10px] font-bold tracking-wider uppercase text-blue-700 bg-blue-100 px-2 py-0.5 rounded">
-                      Dictamen de Validación Cruzada
-                    </span>
-                    <h3 className="text-base font-bold text-slate-900 mt-1">
-                      {dv.verdictTitle}
-                    </h3>
-                    <p className="text-xs text-slate-700 mt-1 leading-relaxed max-w-2xl">
-                      {dv.verdictDescription}
-                    </p>
+                  <div className="font-semibold text-slate-900">
+                    {dv.categoricalMatchLabel}
+                  </div>
+                  <div className="text-[11px] text-slate-600 mt-1 font-mono">
+                    Reanálisis: <strong>{dv.primaryGroupCode}</strong> ({dv.primarySource.formula})
+                    {dv.stationSource ? (
+                      <>
+                        {' · '}Estación ref.: <strong>{dv.stationGroupCode}</strong> ({dv.stationSource.officialFormula})
+                      </>
+                    ) : (
+                      ' · Sin estación de referencia'
+                    )}
                   </div>
                 </div>
 
-                <div className="shrink-0 flex items-center sm:flex-col items-end justify-between bg-white p-3 rounded-lg border border-slate-200 text-right">
-                  <span className="text-[11px] text-slate-500 font-medium">Índice de Concordancia</span>
-                  <div className="flex items-baseline space-x-1">
-                    <span className="text-2xl font-bold font-mono text-emerald-700">{dv.concordanceScore}%</span>
-                    <span className="text-xs text-slate-500">/ 100</span>
+                <div className="bg-white p-3 rounded-lg border border-slate-200 text-xs">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                    2. Diferencias Cuantitativas (Reanálisis − Estación)
                   </div>
+                  {dv.quantitativeComparison ? (
+                    <div className="grid grid-cols-3 gap-2 font-mono text-[11px]">
+                      <div>
+                        <span className="text-[10px] font-sans text-slate-500 block">Δ Temperatura</span>
+                        <strong className="text-slate-900">
+                          {dv.quantitativeComparison.tempDiffC > 0 ? '+' : ''}
+                          {dv.quantitativeComparison.tempDiffC.toFixed(1)} °C
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-sans text-slate-500 block">Δ Precip. (abs.)</span>
+                        <strong className="text-blue-800">
+                          {dv.quantitativeComparison.precipDiffMm > 0 ? '+' : ''}
+                          {dv.quantitativeComparison.precipDiffMm.toFixed(1)} mm
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-sans text-slate-500 block">Δ Precip. (%)</span>
+                        <strong className="text-blue-800">
+                          {dv.quantitativeComparison.precipDiffPct !== null
+                            ? `${dv.quantitativeComparison.precipDiffPct > 0 ? '+' : ''}${dv.quantitativeComparison.precipDiffPct.toFixed(1)}%`
+                            : 'N/D'}
+                        </strong>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-slate-500">
+                      No aplicable: no existe estación de referencia en el catálogo interno para esta ubicación.
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
 
-            {/* Tabla Comparativa de Doble Fuente */}
+            {/* Aviso explícito de catálogo interno no certificado */}
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <strong className="font-bold block">Procedencia del catálogo de estaciones (Catálogo interno no certificado):</strong>
+                <span>{dv.catalogDisclaimer}</span>
+              </div>
+            </div>
+
+            {/* Tabla Comparativa de Fuentes */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {/* Fuente 1: Reanálisis Climatológico 30 Años (OMM 1991-2020) */}
               <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
@@ -396,8 +453,11 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                 </div>
                 <div className="mt-3 space-y-2 text-xs">
                   <div>
-                    <span className="text-slate-500 block text-[11px]">Proveedor / Base Activa:</span>
+                    <span className="text-slate-500 block text-[11px]">Proveedor / Modelo Climático Explícito:</span>
                     <strong className="text-slate-800">{dv.primarySource.name}</strong>
+                    <span className="block font-mono text-[11px] text-blue-700 mt-0.5">
+                      Modelo consultado: {dv.primarySource.modelId}
+                    </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                     <div>
@@ -436,68 +496,98 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                 </div>
               </div>
 
-              {/* Fuente 2: Estación Oficial SMN / CONABIO de Referencia */}
+              {/* Fuente 2: Estación del Catálogo Interno de Referencia */}
               <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
-                <div className="flex items-center space-x-2 text-xs font-bold text-slate-800 pb-2 border-b border-slate-200">
-                  <Building2 className="w-4 h-4 text-emerald-600" />
-                  <span>FUENTE 2: Estación Oficial SMN / CONABIO</span>
+                <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-800 pb-2 border-b border-slate-200">
+                  <div className="flex items-center space-x-2">
+                    <Building2 className="w-4 h-4 text-emerald-600" />
+                    <span>FUENTE 2: Estación de Referencia (Catálogo Interno)</span>
+                  </div>
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                    No certificada en línea
+                  </span>
                 </div>
                 {dv.stationSource ? (
                   <div className="mt-3 space-y-2 text-xs">
                     <div>
-                      <span className="text-slate-500 block text-[11px]">Estación de Referencia:</span>
+                      <span className="text-slate-500 block text-[11px]">Estación de Referencia (Catálogo interno):</span>
                       <strong className="text-slate-900 text-sm">
-                        {dv.stationSource.stationName} (ID: {dv.stationSource.stationId})
+                        {dv.stationSource.stationName} (Clave: {dv.stationSource.stationId})
                       </strong>
                       <span className="text-slate-500 block text-[11px]">
                         {dv.stationSource.state} • A {dv.stationSource.distanceKm} km ({dv.stationSource.bearingCompass})
                       </span>
                     </div>
-                    <div>
-                      <span className="text-slate-500 block text-[11px]">Agencia Certificadora:</span>
-                      <span className="text-slate-700">{dv.stationSource.sourceAgency}</span>
-                    </div>
                     <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200/60 font-mono">
                       <div className="bg-white p-2 rounded border border-slate-200">
-                        <span className="text-[10px] text-slate-500 block font-sans">T. Media Estación</span>
+                        <span className="text-[10px] text-slate-500 block font-sans">T. Media Referencia</span>
                         <span className="text-sm font-bold text-slate-900">{dv.stationSource.annualMeanTemp}°C</span>
                       </div>
                       <div className="bg-white p-2 rounded border border-slate-200">
-                        <span className="text-[10px] text-slate-500 block font-sans">Precip. Estación</span>
+                        <span className="text-[10px] text-slate-500 block font-sans">Precip. Referencia</span>
                         <span className="text-sm font-bold text-blue-700">{dv.stationSource.annualPrecipitation} mm</span>
                       </div>
                     </div>
                     <div className="pt-2">
-                      <span className="text-slate-500 block text-[11px]">Fórmula Oficial Publicada:</span>
+                      <span className="text-slate-500 block text-[11px]">Fórmula de Referencia (Catálogo Interno):</span>
                       <span className="font-mono font-bold text-sm text-emerald-900 bg-emerald-100/70 px-2 py-0.5 rounded">
                         {dv.stationSource.officialFormula}
                       </span>
                       <p className="text-[11px] text-slate-600 mt-1">{dv.stationSource.officialClimateName}</p>
                     </div>
-                    {dv.stationSource.altitudeDeltaMeters !== 0 && (
-                      <div className="pt-2 border-t border-slate-200/60 flex items-center space-x-1.5 text-[11px] text-slate-600">
-                        <Mountain className="w-3.5 h-3.5 text-slate-500" />
-                        <span>
-                          Altitud de la estación: <strong>{dv.stationSource.stationElevationMeters} msnm</strong> (Desnivel relativo: {dv.stationSource.altitudeDeltaMeters > 0 ? `+${dv.stationSource.altitudeDeltaMeters}` : dv.stationSource.altitudeDeltaMeters} m)
-                        </span>
+                    <div className="pt-2 border-t border-slate-200/60 space-y-1 text-[11px] text-slate-600">
+                      <div>
+                        <strong className="text-slate-700">Referencia documental:</strong>{' '}
+                        {dv.stationSource.documentaryReference}
                       </div>
-                    )}
+                      <div>
+                        <strong className="text-slate-700">Periodo climatológico:</strong>{' '}
+                        {dv.stationSource.climatologicalPeriod}
+                      </div>
+                      <div>
+                        <strong className="text-slate-700">URL de procedencia:</strong>{' '}
+                        {dv.stationSource.sourceUrl ? (
+                          <a
+                            href={dv.stationSource.sourceUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-blue-700 underline break-all"
+                          >
+                            {dv.stationSource.sourceUrl}
+                          </a>
+                        ) : (
+                          <span>No verificada (sin URL directa por estación)</span>
+                        )}
+                      </div>
+                      <div>
+                        <strong className="text-slate-700">Fecha de consulta:</strong>{' '}
+                        {dv.stationSource.consultedDate || 'No registrada (compilación interna)'}
+                      </div>
+                      {dv.stationSource.altitudeDeltaMeters !== 0 && (
+                        <div className="flex items-center space-x-1.5 pt-1">
+                          <Mountain className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                          <span>
+                            Altitud estación: <strong>{dv.stationSource.stationElevationMeters} m s.n.m.</strong> (Desnivel sitio − estación: {dv.stationSource.altitudeDeltaMeters > 0 ? `+${dv.stationSource.altitudeDeltaMeters}` : dv.stationSource.altitudeDeltaMeters} m)
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <div className="py-6 text-center text-xs text-slate-500">
-                    Punto ubicado fuera de la red de estaciones del territorio nacional mexicano.
+                    Punto ubicado fuera del alcance del catálogo interno de estaciones de referencia de México.
                   </div>
                 )}
               </div>
             </div>
 
-            {/* Cláusula de Cero Invención de Datos */}
+            {/* Cláusula de Trazabilidad */}
             <div className="p-3.5 bg-emerald-50/70 border border-emerald-300/80 rounded-xl text-xs text-emerald-950">
               <div className="flex items-start space-x-2.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                 <div>
                   <strong className="font-bold text-emerald-900 block mb-0.5">
-                    Garantía de Cero Invención de Datos Meteorológicos:
+                    Protocolo de Trazabilidad y Cero Invención de Datos:
                   </strong>
                   <p className="text-emerald-900/90 text-[11px] leading-relaxed">
                     {dv.zeroInventionDisclaimer}
@@ -515,7 +605,7 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                 </span>
               </div>
               <span className="text-[11px] text-slate-500">
-                Copernicus ERA5-Land • NASA POWER • SMN / CONAGUA • UNAM
+                Open-Meteo (era5_seamless) • NASA POWER (MERRA-2) • García (2004, IGg-UNAM)
               </span>
             </div>
           </div>
@@ -543,6 +633,10 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                     <strong className="text-slate-900">Fuente:</strong> {climate.sourceMetadata.providerName}
                   </span>
                   <span>
+                    <strong className="text-slate-900">Modelo:</strong>{' '}
+                    <span className="font-mono text-blue-700">{climate.sourceMetadata.modelId}</span>
+                  </span>
+                  <span>
                     <strong className="text-slate-900">Periodo:</strong> {climate.sourceMetadata.period}
                   </span>
                   <span>
@@ -567,11 +661,20 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                 <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
                   <tr>
                     <th className="px-3 py-2.5">Mes</th>
-                    <th className="px-3 py-2.5 text-right text-rose-700">T. Máx Media (°C)</th>
+                    <th className="px-3 py-2.5 text-right text-rose-700">
+                      {climate.sourceMetadata?.tempRangeMethod === 'diurnal_range_derived'
+                        ? 'T. Máx Est. (°C)*'
+                        : 'T. Máx Media (°C)'}
+                    </th>
                     <th className="px-3 py-2.5 text-right text-amber-700">T. Media (°C)</th>
-                    <th className="px-3 py-2.5 text-right text-sky-700">T. Mín Media (°C)</th>
+                    <th className="px-3 py-2.5 text-right text-sky-700">
+                      {climate.sourceMetadata?.tempRangeMethod === 'diurnal_range_derived'
+                        ? 'T. Mín Est. (°C)*'
+                        : 'T. Mín Media (°C)'}
+                    </th>
                     <th className="px-3 py-2.5 text-right text-blue-700">Precip. (mm)</th>
-                    <th className="px-3 py-2.5 text-right text-slate-600">% Anual Precip.</th>
+                    <th className="px-3 py-2.5 text-right text-slate-600">% Anual</th>
+                    <th className="px-3 py-2.5 text-right text-slate-600">Años válidos (T/P/HR)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-mono">
@@ -579,6 +682,7 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                     const percent = climate.annualPrecipitation > 0
                       ? ((m.precipitationMm / climate.annualPrecipitation) * 100).toFixed(1)
                       : '0.0';
+                    const yearsLabel = `${m.validYearsTemp ?? 'N/D'}/${m.validYearsPrecip ?? 'N/D'}/${m.validYearsHumidity ?? 'N/D'}`;
                     return (
                       <tr key={m.month} className="hover:bg-slate-50/80 transition-colors">
                         <td className="px-3 py-2 font-sans font-medium text-slate-800">{m.month}</td>
@@ -587,6 +691,7 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                         <td className="px-3 py-2 text-right text-sky-600 font-semibold">{m.tempMin.toFixed(1)}°</td>
                         <td className="px-3 py-2 text-right text-blue-700 font-bold">{m.precipitationMm.toFixed(1)}</td>
                         <td className="px-3 py-2 text-right text-slate-500">{percent}%</td>
+                        <td className="px-3 py-2 text-right text-slate-500 text-[11px]">{yearsLabel}</td>
                       </tr>
                     );
                   })}
@@ -597,6 +702,15 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                     <td className="px-3 py-2.5 text-right text-sky-800 font-mono">{climate.annualMinTemp.toFixed(1)}°C</td>
                     <td className="px-3 py-2.5 text-right text-blue-800 font-mono">{climate.annualPrecipitation.toFixed(1)} mm</td>
                     <td className="px-3 py-2.5 text-right text-slate-700">100.0%</td>
+                    <td className="px-3 py-2.5 text-right text-slate-600 text-[11px]">
+                      {climate.sourceMetadata?.validYearsByVariable
+                        ? `${climate.sourceMetadata.validYearsByVariable.temperature.min}–${climate.sourceMetadata.validYearsByVariable.temperature.max} / ${climate.sourceMetadata.validYearsByVariable.precipitation.min}–${climate.sourceMetadata.validYearsByVariable.precipitation.max} / ${
+                            climate.sourceMetadata.validYearsByVariable.humidity
+                              ? `${climate.sourceMetadata.validYearsByVariable.humidity.min}–${climate.sourceMetadata.validYearsByVariable.humidity.max}`
+                              : 'N/D'
+                          }`
+                        : `${climate.sourceMetadata?.yearsCount ?? 'N/D'} años`}
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -604,7 +718,7 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
 
             {climate.sourceMetadata?.tempRangeMethod === 'diurnal_range_derived' && (
               <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-                <strong>Nota metodológica del respaldo NASA POWER / MERRA-2:</strong> Las columnas T. Máx Media y T. Mín Media se calculan a partir de la temperatura media mensual (T2M) y la amplitud térmica diurna media (T2M_RANGE / 2), en lugar de los parámetros de extremos absolutos de NASA POWER.
+                <strong>*Estimación derivada (NASA POWER / MERRA-2):</strong> Los valores de temperatura máxima y mínima media mostrados con NASA POWER son <strong>estimaciones derivadas simétricas</strong> calculadas a partir de la temperatura media mensual (<code className="font-mono">T2M</code>) y la amplitud térmica diurna media (<code className="font-mono">T2M ± T2M_RANGE / 2</code>); no son observaciones directas de temperaturas máximas/mínimas diarias.
               </div>
             )}
 

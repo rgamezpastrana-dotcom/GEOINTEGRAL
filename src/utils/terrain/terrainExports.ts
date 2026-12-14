@@ -24,6 +24,10 @@ import type { LocalDemDataset } from './geotiffLoader';
 import { renderThematicOverlayCanvas } from './leafletTerrainOverlay';
 import { getTerrainLayerDefinition, TERRAIN_PALETTES } from './palettes';
 import { isDataViewRangeError, TerrainDiagnosticError } from './terrainDiagnostics';
+import {
+  buildGeoTiffMetadataForSnapshot,
+  reprojectWebMercatorSnapshotToWgs84,
+} from './terrainAnalysisCore';
 import { haversineDistanceMeters } from './terrainMath';
 import {
   extractContoursForBounds,
@@ -113,12 +117,20 @@ export function exportContoursGeoJson(
 }
 
 /**
- * Exporta un resultado ráster Float32 como archivo GeoTIFF estándar (EPSG:4326) compatible con QGIS/GDAL.
+ * Exporta un resultado ráster Float32 como archivo GeoTIFF estándar compatible con QGIS/GDAL.
+ * Conserva el CRS nativo (EPSG:3857 para Terrarium o UTM/CCL nativo para GeoTIFFs proyectados)
+ * o reproyecta efectivamente a EPSG:4326 cuando `options.reprojectToWgs84` es true.
  */
 export async function exportSurfaceRasterToGeoTiff(
-  snapshot: SurfaceRasterExportSnapshot
+  snapshot: SurfaceRasterExportSnapshot,
+  options?: { reprojectToWgs84?: boolean }
 ): Promise<void> {
-  const { width, height, bounds, values, noDataValue, layerId } = snapshot;
+  const effectiveSnapshot =
+    options?.reprojectToWgs84 && snapshot.isProjected && snapshot.crsCode === 'EPSG:3857'
+      ? reprojectWebMercatorSnapshotToWgs84(snapshot)
+      : snapshot;
+
+  const { width, height, values, layerId, crsCode } = effectiveSnapshot;
   const expectedLen = width * height;
   if (
     !Number.isInteger(width) ||
@@ -139,23 +151,7 @@ export async function exportSurfaceRasterToGeoTiff(
     });
   }
 
-  const pixelScaleX = (bounds.east - bounds.west) / width;
-  const pixelScaleY = (bounds.north - bounds.south) / height;
-
-  const metadata = {
-    height,
-    width,
-    BitsPerSample: [32],
-    SampleFormat: [3], // IEEE Float32
-    SamplesPerPixel: 1,
-    PhotometricInterpretation: 1,
-    ModelPixelScale: [pixelScaleX, pixelScaleY, 0],
-    ModelTiepoint: [0, 0, 0, bounds.west, bounds.north, 0],
-    GTModelTypeGeoKey: 2, // Geographic WGS84
-    GTRasterTypeGeoKey: 1, // PixelIsArea
-    GeographicTypeGeoKey: 4326,
-    GDAL_NODATA: String(noDataValue),
-  };
+  const metadata = buildGeoTiffMetadataForSnapshot(effectiveSnapshot);
 
   let arrayBuffer: ArrayBuffer;
   try {
@@ -173,8 +169,9 @@ export async function exportSurfaceRasterToGeoTiff(
     });
   }
 
+  const crsTag = crsCode.replace(/[^a-zA-Z0-9]+/g, '').toLowerCase();
   const blob = new Blob([arrayBuffer], { type: 'image/tiff' });
-  triggerBlobDownload(blob, `relieve_${layerId}_${formatDateTag()}.tif`);
+  triggerBlobDownload(blob, `relieve_${layerId}_${crsTag}_${formatDateTag()}.tif`);
 }
 
 /**
@@ -192,13 +189,18 @@ export function exportPointMorphometryCsv(point: PointMorphometryResult): void {
     ['Pendiente (grados)', point.slopeDeg !== null ? point.slopeDeg.toFixed(2) : 'N/D', `° (${point.slopeClass})`],
     ['Pendiente (porcentaje)', point.slopePct !== null ? point.slopePct.toFixed(2) : 'N/D', '%'],
     ['Orientación de ladera', point.aspectDeg !== null ? `${point.aspectDeg.toFixed(1)}° (${point.aspectCompass})` : point.aspectCompass, 'azimut geográfico'],
-    ['Rugosidad (TRI)', point.tri !== null ? point.tri.toFixed(2) : 'N/D', `m (${point.triClass})`],
-    ['Posición Topográfica (TPI)', point.tpi !== null ? point.tpi.toFixed(2) : 'N/D', `m (${point.tpiClass})`],
+    ['Rugosidad TRI de Riley (1999)', point.triRiley !== null ? point.triRiley.toFixed(2) : 'N/D', 'm (√Σ(zi−z0)²)'],
+    ['Rugosidad RMS', point.triRms !== null ? point.triRms.toFixed(2) : 'N/D', 'm (√((1/N)Σ(zi−z0)²))'],
+    ['Variante de rugosidad activa', point.roughnessVariant === 'tri_riley' ? 'TRI de Riley (1999)' : 'Rugosidad RMS', point.triClass],
+    ['Posición Topográfica (TPI)', point.tpi !== null ? point.tpi.toFixed(2) : 'N/D', `m (radio ${point.tpiRadiusCells} cel.${point.tpiRadiusMeters ? ` ≈ ${point.tpiRadiusMeters.toFixed(0)} m` : ''} · ${point.tpiClass})`],
     ['Curvatura general', point.curvatureGeneral !== null ? point.curvatureGeneral.toFixed(4) : 'N/D', '100/m'],
     ['Curvatura de perfil', point.curvatureProfile !== null ? point.curvatureProfile.toFixed(4) : 'N/D', '100/m'],
     ['Curvatura en planta', point.curvaturePlan !== null ? point.curvaturePlan.toFixed(4) : 'N/D', `100/m (${point.curvatureClass})`],
+    ['Completitud de ventana 3×3', point.windowCompleteness === 'complete_3x3' ? 'Ventana completa 3×3 (8 vecinos)' : `Diferencias parciales en borde (${point.validNeighborsCount}/8 vecinos)`, 'control geomorfométrico'],
     ['Fuente MDE', point.sourceName, point.crsLabel],
-    ['Resolución espacial', point.spatialResolutionM !== null ? point.spatialResolutionM.toFixed(2) : 'N/D', 'm/píxel'],
+    ['Resolución nativa nominal del MDE', point.nativeResolutionM !== null ? point.nativeResolutionM.toFixed(2) : 'N/D', 'm/píxel'],
+    ['Resolución efectiva de muestreo', point.spatialResolutionM !== null ? point.spatialResolutionM.toFixed(2) : 'N/D', 'm/píxel'],
+    ['Exactitud vertical (nota técnica)', point.verticalAccuracyNote, 'no equivale a tamaño de píxel'],
   ];
 
   const csv = '\uFEFF' + rows.map((r) => r.map(escapeCsv).join(',')).join('\n');
@@ -214,11 +216,17 @@ export function exportPointMorphometryCsv(point: PointMorphometryResult): void {
 export function exportSurfaceStatsCsv(surface: SurfaceAnalysisResult): void {
   const lines: string[] = [];
   lines.push('SECCIÓN,VARIABLE,VALOR,UNIDAD / NOTA');
-  lines.push(`Metadatos,Geometría,${escapeCsv(surface.geometryLabel)},`);
+  lines.push(`Metadatos,Geometría,${escapeCsv(surface.geometryLabel)},${surface.polygonCount} polígono(s) / ${surface.holeCount} hueco(s)`);
   lines.push(`Metadatos,Fuente MDE,${escapeCsv(surface.sourceName)},${escapeCsv(surface.crsLabel)}`);
-  lines.push(`Metadatos,Superficie,${surface.areaKm2.toFixed(4)},km² (${surface.areaHa.toFixed(2)} ha)`);
-  lines.push(`Metadatos,Resolución efectiva,${surface.cellSizeMeters.toFixed(2)},m/píxel`);
+  lines.push(`Metadatos,Superficie geométrica (unión menos huecos),${surface.areaKm2.toFixed(4)},km² (${surface.areaHa.toFixed(2)} ha)`);
+  lines.push(`Metadatos,Superficie con cobertura ráster,${surface.rasterCoveredAreaKm2.toFixed(4)},km²`);
+  lines.push(`Metadatos,Superficie con datos válidos,${surface.validDataAreaKm2.toFixed(4)},km²`);
+  lines.push(`Metadatos,Cobertura válida,${surface.validCoveragePercent.toFixed(2)},%`);
+  lines.push(`Metadatos,Resolución nativa nominal,${surface.nativeResolutionMeters !== null ? surface.nativeResolutionMeters.toFixed(2) : 'N/D'},m/píxel`);
+  lines.push(`Metadatos,Resolución efectiva de muestreo,${surface.cellSizeMeters.toFixed(2)},m/píxel`);
   lines.push(`Metadatos,Píxeles válidos / NoData,${surface.validPixels} / ${surface.noDataPixels},de ${surface.totalPixels} totales`);
+  lines.push(`Metadatos,Ventanas 3×3 completas / bordes parciales,${surface.completeWindowPixels} / ${surface.partialEdgePixels},píxeles morfométricos`);
+  lines.push(`Metadatos,Exactitud vertical,${escapeCsv(surface.verticalAccuracyNote)},nota técnica`);
 
   if (surface.elevationStats) {
     const e = surface.elevationStats;
@@ -238,9 +246,16 @@ export function exportSurfaceStatsCsv(surface: SurfaceAnalysisResult): void {
     lines.push(`Pendiente,Desviación estándar,${s.stdDev.toFixed(2)},°`);
   }
 
-  if (surface.triStats) {
-    lines.push(`Rugosidad (TRI),Media,${surface.triStats.mean.toFixed(2)},m`);
-    lines.push(`Rugosidad (TRI),Máxima,${surface.triStats.max.toFixed(2)},m`);
+  if (surface.triRileyStats) {
+    lines.push(`Rugosidad TRI de Riley (1999),Media,${surface.triRileyStats.mean.toFixed(2)},m`);
+    lines.push(`Rugosidad TRI de Riley (1999),Máxima,${surface.triRileyStats.max.toFixed(2)},m`);
+  }
+  if (surface.triRmsStats) {
+    lines.push(`Rugosidad RMS,Media,${surface.triRmsStats.mean.toFixed(2)},m`);
+    lines.push(`Rugosidad RMS,Máxima,${surface.triRmsStats.max.toFixed(2)},m`);
+  }
+  if (surface.tpiMean !== null) {
+    lines.push(`Posición Topográfica (TPI radio ${surface.tpiRadiusCells} cel.),Media,${surface.tpiMean.toFixed(2)},m`);
   }
   if (surface.hypsometricIntegral !== null) {
     lines.push(`Hipsometría,Integral Hipsométrica (HI),${surface.hypsometricIntegral.toFixed(4)},adimensional (0–1)`);
@@ -278,8 +293,13 @@ export function exportProfileCsv(profile: TopographicProfileResult): void {
   const lines: string[] = [];
   lines.push('RESUMEN DEL PERFIL TOPOGRÁFICO,VALOR,UNIDAD');
   lines.push(`Fuente MDE,${escapeCsv(profile.sourceName)},${escapeCsv(profile.crsLabel)}`);
-  lines.push(`Distancia horizontal,${profile.totalHorizontalM.toFixed(2)},m`);
-  lines.push(`Distancia real 3D,${profile.total3DM.toFixed(2)},m`);
+  lines.push(`Modalidad de análisis,${profile.profileMode === 'fast' ? 'Rápido' : 'Detallado'},`);
+  lines.push(`Muestras totales / válidas / NoData,${profile.totalSamplesCount} / ${profile.validSamplesCount} / ${profile.noDataSamplesCount},muestras`);
+  lines.push(`Separación real promedio,${profile.actualSpacingM.toFixed(2)},m${profile.requestedIntervalM ? ` (solicitado: ${profile.requestedIntervalM} m)` : ' (automático)'}`);
+  lines.push(`Resolución nativa / efectiva,${profile.nativeResolutionMeters?.toFixed(2) ?? 'N/D'} / ${profile.cellSizeMeters.toFixed(2)},m/píxel`);
+  lines.push(`Distancia horizontal total,${profile.totalHorizontalM.toFixed(2)},m`);
+  lines.push(`Distancia 3D calculada (solo tramos con datos válidos),${profile.total3DM.toFixed(2)},m`);
+  lines.push(`Distancia horizontal sin datos altimétricos,${profile.missingElevationHorizontalM.toFixed(2)},m (${profile.missingElevationSegmentsCount} segmentos elementales)`);
   lines.push(`Elevación mínima,${profile.minElevationM?.toFixed(2) ?? 'N/D'},m`);
   lines.push(`Elevación máxima,${profile.maxElevationM?.toFixed(2) ?? 'N/D'},m`);
   lines.push(`Ascenso acumulado,${profile.elevationGainM.toFixed(2)},m`);
@@ -287,7 +307,7 @@ export function exportProfileCsv(profile: TopographicProfileResult): void {
   lines.push(`Pendiente media,${profile.meanSlopeDeg?.toFixed(2) ?? 'N/D'},°`);
   lines.push(`Pendiente máxima,${profile.maxSlopeDeg?.toFixed(2) ?? 'N/D'},°`);
   lines.push('');
-  lines.push('MUESTRA,LATITUD,LONGITUD,DIST_HORIZONTAL_M,DIST_3D_M,ELEVACION_M,PENDIENTE_DEG,PENDIENTE_PCT');
+  lines.push('MUESTRA,LATITUD,LONGITUD,DIST_HORIZONTAL_M,DIST_3D_VALIDA_M,ELEVACION_M,PENDIENTE_DEG,PENDIENTE_PCT');
 
   profile.samples.forEach((s) => {
     lines.push(
@@ -337,7 +357,7 @@ export function renderProfileChartCanvas(
   ctx.fillStyle = '#cbd5e1';
   ctx.font = '12px system-ui, -apple-system, sans-serif';
   ctx.fillText(
-    `Fuente: ${profile.sourceName} · CRS: ${profile.crsLabel} · Resolución: ~${profile.cellSizeMeters.toFixed(1)} m`,
+    `Fuente: ${profile.sourceName} · CRS: ${profile.crsLabel} · Muestreo: ${profile.totalSamplesCount} pts (~${profile.actualSpacingM.toFixed(1)} m) · Modo: ${profile.profileMode === 'fast' ? 'Rápido' : 'Detallado'}`,
     28,
     50
   );
@@ -345,7 +365,12 @@ export function renderProfileChartCanvas(
   // Tarjetas de resumen
   const kpis = [
     ['Dist. Horizontal', `${(profile.totalHorizontalM / 1000).toFixed(2)} km`],
-    ['Dist. 3D Superficie', `${(profile.total3DM / 1000).toFixed(2)} km`],
+    [
+      'Dist. 3D (tramos válidos)',
+      profile.missingElevationHorizontalM > 0.5
+        ? `${(profile.total3DM / 1000).toFixed(2)} km (NoData: ${(profile.missingElevationHorizontalM / 1000).toFixed(2)} km)`
+        : `${(profile.total3DM / 1000).toFixed(2)} km`,
+    ],
     ['Altitud Mín / Máx', `${profile.minElevationM?.toFixed(0) ?? 'N/D'} / ${profile.maxElevationM?.toFixed(0) ?? 'N/D'} m`],
     ['Ascenso / Descenso', `+${profile.elevationGainM.toFixed(0)} m / -${profile.elevationLossM.toFixed(0)} m`],
     ['Pendiente Media / Máx', `${profile.meanSlopeDeg?.toFixed(1) ?? 'N/D'}° / ${profile.maxSlopeDeg?.toFixed(1) ?? 'N/D'}°`],
@@ -692,19 +717,33 @@ async function renderSurfaceZoneMapCanvas(
     }
   }
 
-  // 3. Polígono(s) de la zona delimitada (doble trazo blanco + esmeralda para máxima legibilidad)
-  if (selection && selection.rings.length > 0) {
-    for (const ring of selection.rings) {
-      if (ring.length < 2) continue;
+  // 3. Polígono(s) de la zona delimitada (preservando huecos interiores con regla evenodd)
+  const drawPolygons =
+    selection?.polygons && selection.polygons.length > 0
+      ? selection.polygons
+      : selection?.rings?.map((outer) => ({ outer, holes: [] })) ?? [];
+
+  if (drawPolygons.length > 0) {
+    for (const poly of drawPolygons) {
+      if (poly.outer.length < 2) continue;
       ctx.beginPath();
-      ring.forEach(([lng, lat], idx) => {
+      poly.outer.forEach(([lng, lat], idx) => {
         const [px, py] = geoToXY(lat, lng);
         if (idx === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       });
       ctx.closePath();
+      for (const hole of poly.holes) {
+        if (hole.length < 3) continue;
+        hole.forEach(([lng, lat], idx) => {
+          const [px, py] = geoToXY(lat, lng);
+          if (idx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.closePath();
+      }
       ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
-      ctx.fill();
+      ctx.fill('evenodd');
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 8;
       ctx.stroke();
@@ -961,19 +1000,19 @@ export async function exportSurfaceReportPdf(
     ? `Extensión (WGS84): ${bounds.south.toFixed(4)}° a ${bounds.north.toFixed(4)}° N · ${bounds.west.toFixed(4)}° a ${bounds.east.toFixed(4)}° E`
     : `SRC: ${surface.crsLabel}`;
   doc.text(
-    `Superficie: ${surface.areaKm2.toFixed(3)} km² (${surface.areaHa.toFixed(1)} ha)  |  ${boundsTxt}`,
+    `Superficie geométrica: ${surface.areaKm2.toFixed(3)} km² (${surface.areaHa.toFixed(1)} ha)  |  Cobertura ráster: ${surface.rasterCoveredAreaKm2.toFixed(3)} km²  |  Datos válidos: ${surface.validDataAreaKm2.toFixed(3)} km² (${surface.validCoveragePercent.toFixed(1)}%)`,
     marginX + 3,
     39
   );
   doc.text(
-    `Fuente del MDE: ${demModelSource}  |  Resolución del MDE: ${demResolutionText}`,
+    `Fuente del MDE: ${demModelSource}  |  Res. nativa: ${demResolutionText} · Efectiva: ${surface.cellSizeMeters.toFixed(1)} m`,
     marginX + 3,
     44
   );
   doc.setFontSize(7.5);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    `SRC: ${surface.crsLabel}  |  Píxeles analizados: ${surface.validPixels.toLocaleString('es-MX')} válidos (NoData excluidos: ${surface.noDataPixels.toLocaleString('es-MX')})`,
+    `${boundsTxt}  |  Ventanas 3×3 completas: ${surface.completeWindowPixels.toLocaleString('es-MX')} · Bordes parciales: ${surface.partialEdgePixels.toLocaleString('es-MX')} · NoData: ${surface.noDataPixels.toLocaleString('es-MX')}`,
     marginX + 3,
     48
   );
@@ -1020,19 +1059,19 @@ export async function exportSurfaceReportPdf(
       `${s.max.toFixed(1)}° (DE ±${s.stdDev.toFixed(1)}°)`,
     ]);
   }
-  if (surface.triStats) {
-    const t = surface.triStats;
+  if (surface.triRileyStats) {
+    const t = surface.triRileyStats;
     summaryRows.push([
-      'Rugosidad TRI (m)',
+      'Rugosidad TRI Riley (m)',
       t.min.toFixed(2),
       t.mean.toFixed(2),
       t.median.toFixed(2),
-      `${t.max.toFixed(2)} (DE ±${t.stdDev.toFixed(2)})`,
+      `${t.max.toFixed(2)} (RMS media: ${surface.triRmsStats?.mean.toFixed(2) ?? 'N/D'} m)`,
     ]);
   }
   if (surface.tpiMean !== null) {
     summaryRows.push([
-      'Posición Topográfica TPI (m)',
+      `Posición TPI r=${surface.tpiRadiusCells} cel. (m)`,
       '—',
       `${surface.tpiMean >= 0 ? '+' : ''}${surface.tpiMean.toFixed(2)}`,
       '—',
@@ -1229,19 +1268,20 @@ export function exportProfileReportPdf(profile: TopographicProfileResult): void 
 
   autoTable(doc, {
     startY: 121,
-    head: [['Tramo', 'Inicio (m)', 'Fin (m)', 'Long. Horiz. (m)', 'Long. 3D (m)', 'ΔZ (m)', 'Pendiente']],
+    head: [['Tramo', 'Inicio (m)', 'Fin (m)', 'Long. Horiz. (m)', 'Long. 3D válida (m)', 'Sin datos (m)', 'ΔZ (m)', 'Pendiente']],
     body: profile.segments.map((seg) => [
       `#${seg.index}`,
       seg.fromDistanceM.toFixed(0),
       seg.toDistanceM.toFixed(0),
       seg.horizontalLengthM.toFixed(0),
-      seg.surfaceLength3DM.toFixed(0),
+      seg.surfaceLength3DM !== null ? seg.surfaceLength3DM.toFixed(0) : 'N/D',
+      seg.missingElevationHorizontalM > 0.5 ? seg.missingElevationHorizontalM.toFixed(0) : '0',
       seg.deltaElevationM !== null ? `${seg.deltaElevationM >= 0 ? '+' : ''}${seg.deltaElevationM.toFixed(1)}` : 'N/D',
       seg.slopeDeg !== null
         ? `${seg.slopeDeg.toFixed(1)}° (${seg.slopePct?.toFixed(1) ?? '0'}%)`
         : 'Sin datos',
     ]),
-    styles: { fontSize: 8, cellPadding: 2.2 },
+    styles: { fontSize: 7.5, cellPadding: 2 },
     headStyles: { fillColor: [15, 23, 42] },
   });
 
@@ -1249,7 +1289,7 @@ export function exportProfileReportPdf(profile: TopographicProfileResult): void 
   doc.setFontSize(7.5);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    `Fuente: ${profile.sourceName} · CRS: ${profile.crsLabel} · Resolución espacial: ~${profile.cellSizeMeters.toFixed(1)} m/píxel · Muestras válidas: ${profile.validSamplesCount} (NoData: ${profile.noDataSamplesCount}).`,
+    `Fuente: ${profile.sourceName} · CRS: ${profile.crsLabel} · Modalidad: ${profile.profileMode === 'fast' ? 'Rápido' : 'Detallado'} · Muestras: ${profile.totalSamplesCount} (${profile.validSamplesCount} válidas, ${profile.noDataSamplesCount} NoData) · Separación real: ~${profile.actualSpacingM.toFixed(1)} m · Tramos sin datos altimétricos: ${profile.missingElevationHorizontalM.toFixed(0)} m.`,
     14,
     Math.min(262, endY + 8),
     { maxWidth: 188 }
@@ -1708,16 +1748,28 @@ export async function exportReliefMapToPng300Dpi(
   // 4. Geometrías de estudio opcionales (polígono de superficie, trayectoria de perfil y punto seleccionado)
   if (includeStudyOverlays) {
     if (surfaceSelection) {
-      for (const ring of surfaceSelection.rings) {
+      const polys =
+        surfaceSelection.polygons && surfaceSelection.polygons.length > 0
+          ? surfaceSelection.polygons
+          : surfaceSelection.rings.map((outer) => ({ outer, holes: [] }));
+      for (const poly of polys) {
         ctx.beginPath();
-        ring.forEach(([lng, lat], idx) => {
+        poly.outer.forEach(([lng, lat], idx) => {
           const [px, py] = geoToMapXY(lat, lng);
           if (idx === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         });
         ctx.closePath();
+        for (const hole of poly.holes) {
+          hole.forEach(([lng, lat], idx) => {
+            const [px, py] = geoToMapXY(lat, lng);
+            if (idx === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          });
+          ctx.closePath();
+        }
         ctx.fillStyle = 'rgba(16, 185, 129, 0.16)';
-        ctx.fill();
+        ctx.fill('evenodd');
         ctx.strokeStyle = '#047857';
         ctx.lineWidth = 4;
         ctx.stroke();

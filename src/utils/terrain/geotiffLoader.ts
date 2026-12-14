@@ -8,7 +8,12 @@ import {
 } from 'geotiff';
 import proj4 from 'proj4';
 import type { Coordinates } from '../../types';
-import type { GeoBounds, TerrainSourceMetadata } from '../../types/terrain';
+import type {
+  GeoBounds,
+  NativeGridMetadata,
+  TerrainSourceMetadata,
+  TpiWindowRadius,
+} from '../../types/terrain';
 import {
   assertBufferBounds,
   assertPaddedRasterMatrixValid,
@@ -17,7 +22,11 @@ import {
   validateTiffHeaderBytes,
 } from './terrainDiagnostics';
 import { haversineDistanceMeters, isValidElevation } from './terrainMath';
-import type { PaddedRegionResult, Point3x3Sample } from './terrariumTileStore';
+import type {
+  PaddedRegionResult,
+  Point3x3Sample,
+  ProfileSamplingOptions,
+} from './terrariumTileStore';
 
 /**
  * Canal exclusivo para archivos GeoTIFF y Cloud Optimized GeoTIFF (COG) mediante GeoTIFF.js.
@@ -595,20 +604,29 @@ export interface LocalDemDataset {
   nativeBounds: [number, number, number, number]; // [minX, minY, maxX, maxY] en CRS nativo
   wgs84Bounds: GeoBounds;
   crsCode: string;
+  epsgCode: number | null;
   isProjected: boolean;
   linearUnitToMeters: number;
   /** En modo en memoria completa contiene el ráster nativo; en modo ventana bajo demanda es null */
   elevations: Float32Array | null;
   isWindowedOnDemand: boolean;
-  samplePoint3x3: (lat: number, lng: number) => Promise<Point3x3Sample | null>;
+  projectWgs84ToNative: (lng: number, lat: number) => [number, number];
+  samplePoint3x3: (
+    lat: number,
+    lng: number,
+    tpiRadiusCells?: TpiWindowRadius
+  ) => Promise<Point3x3Sample | null>;
   extractRegionPadded: (
     bounds: GeoBounds,
     maxPixels?: number,
-    options?: { allowVisualPreviewScale?: boolean }
+    options?: {
+      allowVisualPreviewScale?: boolean;
+      preserveNativeProjectedGrid?: boolean;
+    }
   ) => Promise<PaddedRegionResult | null>;
   sampleProfile: (
     vertices: Coordinates[],
-    maxSamples?: number
+    maxSamplesOrOptions?: number | ProfileSamplingOptions
   ) => Promise<{
     sampleCoords: Coordinates[];
     sampleElevations: Float32Array;
@@ -986,7 +1004,14 @@ export async function loadLocalGeoTiff(
     return Number.isFinite(nearest) ? nearest : Number.NaN;
   };
 
-  const samplePoint3x3 = async (lat: number, lng: number): Promise<Point3x3Sample | null> => {
+  const epsgMatch = crsCode.match(/^EPSG:(\d+)$/);
+  const epsgCode = epsgMatch ? Number(epsgMatch[1]) : null;
+
+  const samplePoint3x3 = async (
+    lat: number,
+    lng: number,
+    tpiRadiusCells: TpiWindowRadius = 1
+  ): Promise<Point3x3Sample | null> => {
     const [nx, ny] = fromWgs84(lng, lat);
     const col = Math.floor((nx - minX) / nativeCellX);
     const row = Math.floor((maxY - ny) / nativeCellY);
@@ -994,10 +1019,11 @@ export async function loadLocalGeoTiff(
       return null;
     }
 
-    const c0 = Math.max(0, col - 1);
-    const r0 = Math.max(0, row - 1);
-    const c1 = Math.min(nativeWidth, col + 2);
-    const r1 = Math.min(nativeHeight, row + 2);
+    const r = Math.max(1, tpiRadiusCells);
+    const c0 = Math.max(0, col - r);
+    const r0 = Math.max(0, row - r);
+    const c1 = Math.min(nativeWidth, col + r + 1);
+    const r1 = Math.min(nativeHeight, row + r + 1);
     const { data, winW, winH } = await readNativeWindow(c0, r0, c1, r1);
 
     const readAt = (gc: number, gr: number): number => {
@@ -1006,6 +1032,25 @@ export async function loadLocalGeoTiff(
       return idx >= 0 && idx < winW * winH ? data[idx] : Number.NaN;
     };
 
+    const z5 = readAt(col, row);
+    let tpiMultiscale: number | null | undefined = undefined;
+    if (tpiRadiusCells > 1 && Number.isFinite(z5)) {
+      let sum = 0;
+      let count = 0;
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const v = readAt(col + dx, row + dy);
+          if (Number.isFinite(v)) {
+            sum += v;
+            count += 1;
+          }
+        }
+      }
+      const minRequired = Math.max(4, Math.floor(((2 * r + 1) * (2 * r + 1) - 1) * 0.25));
+      tpiMultiscale = count >= minRequired ? z5 - sum / count : null;
+    }
+
     const { dxM, dyM } = cellSpacingMetersAtLat(lat);
     return {
       z: [
@@ -1013,7 +1058,7 @@ export async function loadLocalGeoTiff(
         readAt(col, row - 1),
         readAt(col + 1, row - 1),
         readAt(col - 1, row),
-        readAt(col, row),
+        z5,
         readAt(col + 1, row),
         readAt(col - 1, row + 1),
         readAt(col, row + 1),
@@ -1023,13 +1068,15 @@ export async function loadLocalGeoTiff(
       dyM,
       resolutionM: (dxM + dyM) * 0.5,
       zoomUsed: 15,
+      tpiMultiscale,
+      tpiRadiusCells,
     };
   };
 
   const extractRegionPadded = async (
     reqBounds: GeoBounds,
     maxPixels = 320_000,
-    options: { allowVisualPreviewScale?: boolean } = {}
+    options: { allowVisualPreviewScale?: boolean; preserveNativeProjectedGrid?: boolean } = {}
   ): Promise<PaddedRegionResult | null> => {
     const north = Math.min(reqBounds.north, wgs84Bounds.north);
     const south = Math.max(reqBounds.south, wgs84Bounds.south);
@@ -1199,9 +1246,11 @@ export async function loadLocalGeoTiff(
     const dLng = (east - west) / outW;
     const dLat = (north - south) / outH;
 
-    // Si es geográfico WGS84/ITRF, copiar píxeles nativos exactos sin degradación;
-    // si es proyectado (UTM/CCL), proyectar cada celda de la malla WGS84 a su muestra nativa exacta.
-    if (!isProjected) {
+    // Conservación estricta del CRS nativo proyectado para cálculos morfométricos y exportación GeoTIFF:
+    // si es geográfico o se solicita preserveNativeProjectedGrid, copiar píxeles nativos exactos sin remuestreo.
+    const keepNativeGrid = !isProjected || Boolean(options.preserveNativeProjectedGrid);
+
+    if (keepNativeGrid) {
       for (let py = 0; py < ph; py++) {
         const gr = rowStart + py - 1;
         if (gr < haloR0 || gr >= haloR1) continue;
@@ -1229,28 +1278,94 @@ export async function loadLocalGeoTiff(
       }
     }
 
-    const actualBounds: GeoBounds = !isProjected
-      ? {
-          north: maxY - rowStart * nativeCellY,
-          south: maxY - rowEnd * nativeCellY,
-          west: minX + colStart * nativeCellX,
-          east: minX + colEnd * nativeCellX,
-        }
-      : { north, south, east, west };
+    const regNativeMinX = minX + colStart * nativeCellX;
+    const regNativeMaxX = minX + colEnd * nativeCellX;
+    const regNativeMaxY = maxY - rowStart * nativeCellY;
+    const regNativeMinY = maxY - rowEnd * nativeCellY;
 
-    const effDLat = (actualBounds.north - actualBounds.south) / outH;
-    const effDLng = (actualBounds.east - actualBounds.west) / outW;
+    let actualBounds: GeoBounds;
+    let nativeGrid: NativeGridMetadata;
+
+    if (!isProjected) {
+      actualBounds = {
+        north: regNativeMaxY,
+        south: regNativeMinY,
+        west: regNativeMinX,
+        east: regNativeMaxX,
+      };
+      nativeGrid = {
+        crsCode,
+        epsgCode,
+        isProjected: false,
+        bounds: {
+          minX: regNativeMinX,
+          minY: regNativeMinY,
+          maxX: regNativeMaxX,
+          maxY: regNativeMaxY,
+        },
+        linearUnitToMeters: 1,
+      };
+    } else if (keepNativeGrid) {
+      const cNW = toWgs84(regNativeMinX, regNativeMaxY);
+      const cNE = toWgs84(regNativeMaxX, regNativeMaxY);
+      const cSE = toWgs84(regNativeMaxX, regNativeMinY);
+      const cSW = toWgs84(regNativeMinX, regNativeMinY);
+      actualBounds = {
+        west: Math.min(cNW[0], cSW[0], cNE[0], cSE[0]),
+        east: Math.max(cNW[0], cSW[0], cNE[0], cSE[0]),
+        south: Math.min(cNW[1], cSW[1], cNE[1], cSE[1]),
+        north: Math.max(cNW[1], cSW[1], cNE[1], cSE[1]),
+      };
+      nativeGrid = {
+        crsCode,
+        epsgCode,
+        isProjected: true,
+        bounds: {
+          minX: regNativeMinX,
+          minY: regNativeMinY,
+          maxX: regNativeMaxX,
+          maxY: regNativeMaxY,
+        },
+        linearUnitToMeters,
+      };
+    } else {
+      actualBounds = { north, south, east, west };
+      nativeGrid = {
+        crsCode: 'EPSG:4326',
+        epsgCode: 4326,
+        isProjected: false,
+        bounds: {
+          minX: west,
+          minY: south,
+          maxX: east,
+          maxY: north,
+        },
+        linearUnitToMeters: 1,
+      };
+    }
+
     const dxPerRowM = new Float32Array(outH);
     const dyPerRowM = new Float32Array(outH);
     let resAccum = 0;
-    const dyConstM = Math.max(0.01, effDLat * 111320);
 
-    for (let row = 0; row < outH; row++) {
-      const lat = actualBounds.north - (row + 0.5) * effDLat;
-      const dxM = Math.max(0.01, effDLng * 111320 * Math.max(0.05, Math.cos((lat * Math.PI) / 180)));
-      dxPerRowM[row] = dxM;
-      dyPerRowM[row] = dyConstM;
-      resAccum += (dxM + dyConstM) * 0.5;
+    if (isProjected && keepNativeGrid) {
+      const dxConst = Math.max(0.01, Math.abs(nativeCellX) * linearUnitToMeters);
+      const dyConst = Math.max(0.01, Math.abs(nativeCellY) * linearUnitToMeters);
+      dxPerRowM.fill(dxConst);
+      dyPerRowM.fill(dyConst);
+      resAccum = ((dxConst + dyConst) * 0.5) * outH;
+    } else {
+      const effDLat = (actualBounds.north - actualBounds.south) / outH;
+      const effDLng = (actualBounds.east - actualBounds.west) / outW;
+      const dyConstM = Math.max(0.01, effDLat * 111320);
+
+      for (let row = 0; row < outH; row++) {
+        const lat = actualBounds.north - (row + 0.5) * effDLat;
+        const dxM = Math.max(0.01, effDLng * 111320 * Math.max(0.05, Math.cos((lat * Math.PI) / 180)));
+        dxPerRowM[row] = dxM;
+        dyPerRowM[row] = dyConstM;
+        resAccum += (dxM + dyConstM) * 0.5;
+      }
     }
 
     assertPaddedRasterMatrixValid(
@@ -1268,6 +1383,7 @@ export async function loadLocalGeoTiff(
       width: outW,
       height: outH,
       bounds: actualBounds,
+      nativeGrid,
       dxPerRowM,
       dyPerRowM,
       zoomUsed: 15,
@@ -1275,7 +1391,17 @@ export async function loadLocalGeoTiff(
     };
   };
 
-  const sampleProfile = async (vertices: Coordinates[], maxSamples = 220) => {
+  const sampleProfile = async (
+    vertices: Coordinates[],
+    maxSamplesOrOptions: number | ProfileSamplingOptions = 220
+  ) => {
+    const opts: ProfileSamplingOptions =
+      typeof maxSamplesOrOptions === 'number'
+        ? { maxSamples: maxSamplesOrOptions, mode: 'detailed' }
+        : maxSamplesOrOptions;
+    const mode = opts.mode ?? 'detailed';
+    const maxAllowed = opts.maxSamples ?? (mode === 'fast' ? 220 : 1200);
+
     const segLengths: number[] = [];
     let totalDistM = 0;
     for (let i = 0; i < vertices.length - 1; i++) {
@@ -1288,10 +1414,19 @@ export async function loadLocalGeoTiff(
       segLengths.push(d);
       totalDistM += d;
     }
-    const sampleCount = Math.max(
-      24,
-      Math.min(maxSamples, Math.round(totalDistM / Math.max(2, approxResolutionMeters)) + 1)
-    );
+
+    let targetSamples: number;
+    if (opts.intervalMeters && Number.isFinite(opts.intervalMeters) && opts.intervalMeters > 0) {
+      targetSamples = Math.max(2, Math.round(totalDistM / opts.intervalMeters) + 1);
+    } else {
+      const autoStep =
+        mode === 'fast'
+          ? Math.max(5, approxResolutionMeters * 2)
+          : Math.max(1, approxResolutionMeters);
+      targetSamples = Math.max(24, Math.round(totalDistM / autoStep) + 1);
+    }
+
+    const sampleCount = Math.max(2, Math.min(maxAllowed, targetSamples));
     const stepM = totalDistM / (sampleCount - 1);
     const sampleCoords: Coordinates[] = [];
 
@@ -1400,6 +1535,8 @@ export async function loadLocalGeoTiff(
     nativeResolutionText: isWindowedOnDemand
       ? `${approxResolutionMeters.toFixed(2)} m/píxel (nativo · lectura por ventanas bajo demanda)`
       : `${approxResolutionMeters.toFixed(2)} m/píxel (resolución nativa íntegra)`,
+    nativeResolutionMeters: approxResolutionMeters,
+    effectiveResolutionMeters: approxResolutionMeters,
     approxResolutionMeters,
     bounds: wgs84Bounds,
     elevationUnits,
@@ -1423,10 +1560,12 @@ export async function loadLocalGeoTiff(
     nativeBounds: [minX, minY, maxX, maxY],
     wgs84Bounds,
     crsCode,
+    epsgCode,
     isProjected,
     linearUnitToMeters,
     elevations: fullElevations,
     isWindowedOnDemand,
+    projectWgs84ToNative: fromWgs84,
     samplePoint3x3,
     extractRegionPadded,
     sampleProfile,

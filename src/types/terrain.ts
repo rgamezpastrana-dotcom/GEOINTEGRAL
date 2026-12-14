@@ -38,11 +38,48 @@ export type TerrainInteractionTool =
   | 'rectangle'
   | 'polygon';
 
+/** Variante de rugosidad topográfica */
+export type RoughnessVariant = 'tri_riley' | 'tri_rms';
+
+/** Radio de vecindad en celdas para TPI multiescala (1 = 3×3 estándar) */
+export type TpiWindowRadius = 1 | 2 | 3 | 5 | 10;
+
+/** Resolución de análisis independiente del zoom de visualización del mapa */
+export type AnalysisResolutionZoom = 'auto' | 11 | 12 | 13 | 14 | 15;
+
+/** Modalidad de cálculo para perfiles topográficos */
+export type ProfileAnalysisMode = 'fast' | 'detailed';
+
+/** Completitud de la ventana 3×3 usada en derivadas locales */
+export type WindowCompleteness = 'complete_3x3' | 'partial_edge';
+
 export interface GeoBounds {
   north: number;
   south: number;
   east: number;
   west: number;
+}
+
+export interface ProjectedBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface NativeGridMetadata {
+  crsCode: string;
+  epsgCode: number | null;
+  isProjected: boolean;
+  bounds: ProjectedBounds; // [minX, minY, maxX, maxY] en unidades nativas (metros si proyectado, grados si geográfico)
+  linearUnitToMeters: number;
+}
+
+export interface PolygonWithHoles {
+  /** Anillo exterior en orden [lng, lat] (WGS84) o [x, y] (CRS proyectado) */
+  outer: Array<[number, number]>;
+  /** Anillos interiores (huecos / exclusiones) */
+  holes: Array<Array<[number, number]>>;
 }
 
 export interface MapFitBoundsRequest {
@@ -65,6 +102,10 @@ export interface TerrainSourceMetadata {
   crsName: string;
   isProjected: boolean;
   nativeResolutionText: string;
+  /** Resolución nativa nominal del MDE (m/píxel) */
+  nativeResolutionMeters?: number | null;
+  /** Resolución efectiva de muestreo aplicada al análisis (m/píxel) */
+  effectiveResolutionMeters?: number | null;
   approxResolutionMeters: number | null;
   bounds: GeoBounds;
   elevationUnits: string;
@@ -91,6 +132,8 @@ export interface TerrainLayerConfig {
   showContourLabels: boolean;
   hillshadeAzimuth: number; // grados (0-360, por defecto 315 NW)
   hillshadeAltitude: number; // grados (5-85, por defecto 45)
+  roughnessVariant: RoughnessVariant;
+  tpiRadiusCells: TpiWindowRadius;
 }
 
 export interface Terrain3DConfig {
@@ -111,16 +154,31 @@ export interface PointMorphometryResult {
   slopeClass: string;
   aspectDeg: number | null;
   aspectCompass: string;
+  /** Valor de rugosidad activo según roughnessVariant */
   tri: number | null;
+  /** TRI de Riley et al. (1999): sqrt(sum((zi - z0)^2)) */
+  triRiley: number | null;
+  /** Rugosidad RMS: sqrt((1/N) * sum((zi - z0)^2)) */
+  triRms: number | null;
+  roughnessVariant: RoughnessVariant;
   triClass: string;
+  /** TPI calculado con el radio tpiRadiusCells */
   tpi: number | null;
+  tpiRadiusCells: TpiWindowRadius;
+  tpiRadiusMeters: number | null;
   tpiClass: string;
   curvatureGeneral: number | null;
   curvatureProfile: number | null;
   curvaturePlan: number | null;
   curvatureClass: string;
+  /** Indica si las derivadas usaron ventana 3×3 completa (8 vecinos) o diferencias parciales en borde */
+  windowCompleteness: WindowCompleteness;
+  validNeighborsCount: number;
   sourceName: string;
   crsLabel: string;
+  /** Resolución nativa nominal del MDE (m/píxel) */
+  nativeResolutionM: number | null;
+  /** Resolución efectiva de muestreo empleada en el cálculo (m/píxel) */
   spatialResolutionM: number | null;
   verticalAccuracyNote: string;
   errorMessage?: string;
@@ -162,17 +220,24 @@ export interface HypsometricPoint {
 export interface SurfaceGeometrySelection {
   mode: 'circle' | 'rectangle' | 'polygon' | 'geojson';
   label: string;
-  /** Polígono(s) exterior(es) en orden [lng, lat] (WGS84) */
+  /** Anillos exteriores en orden [lng, lat] (WGS84) — conservado por compatibilidad */
   rings: Array<Array<[number, number]>>;
+  /** Polígonos completos con anillos exteriores y huecos interiores (WGS84 [lng, lat]) */
+  polygons: PolygonWithHoles[];
   bounds: GeoBounds;
   center?: Coordinates;
   radiusMeters?: number;
+  /** Indica si la geometría fue generada mediante geodesia sobre elipsoide WGS84 */
+  isGeodesicCircle?: boolean;
 }
 
 export interface SurfaceRasterExportSnapshot {
   width: number;
   height: number;
   bounds: GeoBounds;
+  projectedBounds?: ProjectedBounds | null;
+  epsgCode?: number | null;
+  isProjected?: boolean;
   layerId: TerrainLayerId;
   values: Float32Array;
   noDataValue: number;
@@ -183,18 +248,42 @@ export interface SurfaceAnalysisResult {
   status: 'idle' | 'running' | 'success' | 'error';
   progress: number;
   geometryLabel: string;
+  /** Superficie geométrica exacta de la unión de polígonos menos huecos (km²) */
   areaKm2: number;
+  /** Superficie geométrica exacta (ha) */
   areaHa: number;
+  /** Superficie con cobertura ráster (píxeles dentro del polígono que intersectan el MDE, km²) */
+  rasterCoveredAreaKm2: number;
+  /** Superficie con datos altimétricos válidos excluyendo NoData (km²) */
+  validDataAreaKm2: number;
+  /** Porcentaje de cobertura válida respecto a la superficie geométrica (%) */
+  validCoveragePercent: number;
+  /** Número de polígonos y huecos interiores preservados */
+  polygonCount: number;
+  holeCount: number;
   totalPixels: number;
   validPixels: number;
   noDataPixels: number;
+  /** Píxeles evaluados con ventana 3×3 completa (8 vecinos válidos) */
+  completeWindowPixels: number;
+  /** Píxeles evaluados con diferencias parciales en borde / adyacentes a NoData */
+  partialEdgePixels: number;
+  /** Resolución nativa nominal del MDE (m/píxel) */
+  nativeResolutionMeters: number | null;
+  /** Resolución efectiva de muestreo del análisis (m/píxel) */
   cellSizeMeters: number;
+  verticalAccuracyNote: string;
   sourceName: string;
   crsLabel: string;
+  roughnessVariant: RoughnessVariant;
+  tpiRadiusCells: TpiWindowRadius;
   elevationStats: NumericSummaryStats | null;
   slopeDegStats: NumericSummaryStats | null;
   slopePctMean: number | null;
+  /** Estadísticas de la variante de rugosidad seleccionada */
   triStats: NumericSummaryStats | null;
+  triRileyStats: NumericSummaryStats | null;
+  triRmsStats: NumericSummaryStats | null;
   tpiMean: number | null;
   elevationHistogram: HistogramBin[];
   slopeDistribution: HistogramBin[];
@@ -211,6 +300,7 @@ export interface ProfileSamplePoint {
   lat: number;
   lng: number;
   distanceHorizontalM: number;
+  /** Distancia 3D acumulada calculada exclusivamente sobre tramos con elevación válida */
   distance3DM: number;
   elevationM: number | null;
   slopeDeg: number | null;
@@ -222,7 +312,9 @@ export interface ProfileSegmentSummary {
   fromDistanceM: number;
   toDistanceM: number;
   horizontalLengthM: number;
-  surfaceLength3DM: number;
+  /** Longitud 3D calculada sobre subtramos válidos (null si el tramo carece de datos altimétricos) */
+  surfaceLength3DM: number | null;
+  missingElevationHorizontalM: number;
   deltaElevationM: number | null;
   slopeDeg: number | null;
   slopePct: number | null;
@@ -236,7 +328,22 @@ export interface TopographicProfileResult {
   samples: ProfileSamplePoint[];
   segments: ProfileSegmentSummary[];
   totalHorizontalM: number;
+  /** Distancia tridimensional calculada ÚNICAMENTE sobre segmentos con datos altimétricos válidos */
   total3DM: number;
+  /** Longitud horizontal cubierta por segmentos con elevación válida */
+  validHorizontalM: number;
+  /** Longitud horizontal correspondiente a segmentos con datos altimétricos faltantes (NoData) */
+  missingElevationHorizontalM: number;
+  /** Número de segmentos elementales con información altimétrica faltante */
+  missingElevationSegmentsCount: number;
+  /** Modalidad de análisis utilizada */
+  profileMode: ProfileAnalysisMode;
+  /** Intervalo de muestreo solicitado por el usuario (m), o null si automático */
+  requestedIntervalM: number | null;
+  /** Separación real promedio entre muestras consecutivas (m) */
+  actualSpacingM: number;
+  /** Número total de muestras generadas */
+  totalSamplesCount: number;
   minElevationM: number | null;
   maxElevationM: number | null;
   elevationGainM: number;
@@ -246,6 +353,7 @@ export interface TopographicProfileResult {
   maxSlopeDeg: number | null;
   validSamplesCount: number;
   noDataSamplesCount: number;
+  nativeResolutionMeters: number | null;
   cellSizeMeters: number;
   sourceName: string;
   crsLabel: string;

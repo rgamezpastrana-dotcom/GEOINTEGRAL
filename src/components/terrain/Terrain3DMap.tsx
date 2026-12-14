@@ -220,15 +220,23 @@ function buildOverlayGeoJson(
   }
 
   if (surfaceSelection && surfaceSelection.rings.length > 0) {
+    const polygons =
+      surfaceSelection.polygons && surfaceSelection.polygons.length > 0
+        ? surfaceSelection.polygons
+        : surfaceSelection.rings.map((outer) => ({ outer, holes: [] as [number, number][][] }));
+
     features.push({
       type: 'Feature',
       properties: { kind: 'surface' },
       geometry:
-        surfaceSelection.rings.length === 1
-          ? { type: 'Polygon', coordinates: [surfaceSelection.rings[0]] }
+        polygons.length === 1
+          ? {
+              type: 'Polygon',
+              coordinates: [polygons[0].outer, ...polygons[0].holes],
+            }
           : {
               type: 'MultiPolygon',
-              coordinates: surfaceSelection.rings.map((r) => [r]),
+              coordinates: polygons.map((p) => [p.outer, ...p.holes]),
             },
     });
   }

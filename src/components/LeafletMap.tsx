@@ -29,6 +29,24 @@ import {
 } from '../utils/terrain/terrainDiagnostics';
 import { extractContoursForBounds } from '../utils/terrain/terrainService';
 
+import type {
+  ConaguaBasinMatch,
+  HydroOverlayConfig,
+  LocalHydroNetworkSummary,
+  UserImportedHydroLayer,
+} from '../types/hydrology';
+import { getHydroWmsLayerById } from '../data/conaguaRegions';
+
+export interface LeafletHydrologyOverlayProps {
+  isHydrologyModuleActive: boolean;
+  basinMatch: ConaguaBasinMatch | null;
+  networkData: LocalHydroNetworkSummary | null;
+  searchRadiusKm: number;
+  overlayConfig: HydroOverlayConfig;
+  importedLayer: UserImportedHydroLayer | null;
+  fitBoundsTarget?: MapFitBoundsRequest | null;
+}
+
 export interface LeafletReliefOverlayProps {
   sourceType: ElevationSourceType;
   localDem: LocalDemDataset | null;
@@ -62,6 +80,16 @@ interface LeafletMapProps {
     reason: string
   ) => void;
   reliefProps?: LeafletReliefOverlayProps;
+  hydrologyProps?: LeafletHydrologyOverlayProps;
+}
+
+function escapeHtmlSafe(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 // Icono personalizado con HTML/SVG para evitar dependencias de rutas de imagen en bundlers / GitHub Pages
@@ -106,6 +134,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   onViewChange,
   onBasemapFallback,
   reliefProps,
+  hydrologyProps,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -117,6 +146,9 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   const contourGroupRef = useRef<L.LayerGroup | null>(null);
   const demBoundsRectRef = useRef<L.Rectangle | null>(null);
   const reliefVectorGroupRef = useRef<L.LayerGroup | null>(null);
+  const hydroWmsLayersRef = useRef<L.TileLayer.WMS[]>([]);
+  const hydroVectorGroupRef = useRef<L.LayerGroup | null>(null);
+  const lastHydroFitRequestIdRef = useRef<number>(hydrologyProps?.fitBoundsTarget?.requestId ?? 0);
   const profileHoverMarkerRef = useRef<L.CircleMarker | null>(null);
   const manualAttributionRef = useRef<string | null>(null);
   const primaryMarkerRef = useRef<L.Marker | null>(null);
@@ -836,6 +868,8 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     reliefProps?.layerConfig.domainMax,
     reliefProps?.layerConfig.hillshadeAzimuth,
     reliefProps?.layerConfig.hillshadeAltitude,
+    reliefProps?.layerConfig.roughnessVariant,
+    reliefProps?.layerConfig.tpiRadiusCells,
   ]);
 
   // Curvas de nivel vectoriales dinámicas con distinción de maestras/secundarias y etiquetas de altitud
@@ -1005,11 +1039,23 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 
     const group = L.layerGroup();
 
-    // Polígono de análisis de superficie activo
+    // Polígono(s) de análisis de superficie activo (preservando anillos interiores / huecos)
     if (reliefProps.surfaceSelection) {
-      for (const ring of reliefProps.surfaceSelection.rings) {
-        const latLngs: [number, number][] = ring.map(([lng, lat]) => [lat, lng]);
-        L.polygon(latLngs, {
+      const polygons =
+        reliefProps.surfaceSelection.polygons &&
+        reliefProps.surfaceSelection.polygons.length > 0
+          ? reliefProps.surfaceSelection.polygons
+          : reliefProps.surfaceSelection.rings.map((outer) => ({
+              outer,
+              holes: [] as [number, number][][],
+            }));
+
+      for (const poly of polygons) {
+        const ringsLatLngs: [number, number][][] = [
+          poly.outer.map(([lng, lat]) => [lat, lng]),
+          ...poly.holes.map((hole) => hole.map(([lng, lat]) => [lat, lng] as [number, number])),
+        ];
+        L.polygon(ringsLatLngs, {
           color: '#047857',
           weight: 2.5,
           fillColor: '#10b981',
@@ -1181,6 +1227,247 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
   }, [reliefProps?.fitBoundsTarget]);
+
+  // Capas OGC WMS oficiales del Módulo Hidrológico (CONAFOR/CONAGUA IDEFOR e INEGI SIATL)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const clearHydroWms = () => {
+      for (const layer of hydroWmsLayersRef.current) {
+        if (map.hasLayer(layer)) {
+          map.removeLayer(layer);
+        }
+      }
+      hydroWmsLayersRef.current = [];
+    };
+
+    clearHydroWms();
+
+    if (!hydrologyProps || !hydrologyProps.isHydrologyModuleActive) {
+      return;
+    }
+
+    const activeIds = hydrologyProps.overlayConfig.activeWmsLayers;
+    const opacity = hydrologyProps.overlayConfig.wmsOpacity;
+
+    activeIds.forEach((layerId, idx) => {
+      const def = getHydroWmsLayerById(layerId);
+      if (!def) return;
+      const wmsLayer = L.tileLayer.wms(def.baseUrl, {
+        layers: def.layersParam,
+        format: 'image/png',
+        transparent: true,
+        version: def.version,
+        opacity,
+        zIndex: 270 + idx,
+        attribution: def.agency,
+      });
+      wmsLayer.addTo(map);
+      hydroWmsLayersRef.current.push(wmsLayer);
+    });
+
+    return () => {
+      clearHydroWms();
+    };
+  }, [
+    hydrologyProps?.isHydrologyModuleActive,
+    hydrologyProps?.overlayConfig.activeWmsLayers,
+    hydrologyProps?.overlayConfig.wmsOpacity,
+  ]);
+
+  // Capas vectoriales del Módulo Hidrológico (Cuenca CONAGUA, Red OSM, Cuerpos de Agua, Radio y GeoJSON/KML)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (hydroVectorGroupRef.current) {
+      if (map.hasLayer(hydroVectorGroupRef.current)) {
+        map.removeLayer(hydroVectorGroupRef.current);
+      }
+      hydroVectorGroupRef.current = null;
+    }
+
+    if (!hydrologyProps || !hydrologyProps.isHydrologyModuleActive) {
+      return;
+    }
+
+    const group = L.layerGroup();
+    const cfg = hydrologyProps.overlayConfig;
+
+    // 1. Polígono oficial de Cuenca Hidrológica CONAGUA (DOF 2020)
+    if (cfg.showBasinPolygon && hydrologyProps.basinMatch) {
+      const { basin, region, rha } = hydrologyProps.basinMatch;
+      const isDisp = basin.clasif.toLowerCase().includes('con disponibilidad');
+      for (const poly of basin.polys) {
+        const ringsLatLng: [number, number][][] = poly.map((ring) =>
+          ring.map(([lng, lat]) => [lat, lng])
+        );
+        const layer = L.polygon(ringsLatLng, {
+          color: isDisp ? '#0369a1' : '#be123c',
+          weight: 2.5,
+          dashArray: '6, 4',
+          fillColor: isDisp ? '#0ea5e9' : '#f43f5e',
+          fillOpacity: 0.11,
+        });
+        layer.bindTooltip(
+          `<strong>Cuenca [${basin.id}] ${escapeHtmlSafe(basin.nom)}</strong><br/>${escapeHtmlSafe(region.code)} ${escapeHtmlSafe(region.name)} · RHA ${escapeHtmlSafe(rha.roman)}<br/>${escapeHtmlSafe(basin.clasif)}${basin.volDisp !== null ? ` (${basin.volDisp.toFixed(2)} hm³/año)` : ''}`,
+          { sticky: true }
+        );
+        layer.addTo(group);
+      }
+    }
+
+    // 2. Círculo de radio de búsqueda local
+    if (cfg.showSearchRadius && hydrologyProps.searchRadiusKm > 0) {
+      L.circle([center.lat, center.lng], {
+        radius: hydrologyProps.searchRadiusKm * 1000,
+        color: '#0284c7',
+        weight: 1.4,
+        dashArray: '5, 6',
+        fillColor: '#38bdf8',
+        fillOpacity: 0.03,
+        interactive: false,
+      }).addTo(group);
+    }
+
+    // 3. Red hidrográfica local (OSM Overpass)
+    if (cfg.showOsmWaterways && hydrologyProps.networkData) {
+      for (const w of hydrologyProps.networkData.waterways) {
+        const color =
+          w.kind === 'river'
+            ? '#1d4ed8'
+            : w.kind === 'canal' || w.kind === 'drain'
+              ? '#0d9488'
+              : '#3b82f6';
+        const weight = w.kind === 'river' ? 3 : w.kind === 'stream' ? 1.8 : 2.2;
+        const line = L.polyline(w.geometry, {
+          color,
+          weight,
+          opacity: 0.85,
+          dashArray: w.intermittent === 'intermittent' ? '5, 4' : undefined,
+        });
+        line.bindPopup(
+          `<strong>${escapeHtmlSafe(w.name)}</strong><br/>Tipo: ${escapeHtmlSafe(w.kindLabel)}<br/>Longitud tramo: ${w.lengthKm} km · Dist.: ${w.distanceKm} km (${escapeHtmlSafe(w.bearingCompass)})`
+        );
+        line.addTo(group);
+      }
+    }
+
+    // 4. Cuerpos de agua, lagos, lagunas y presas (OSM Overpass)
+    if (cfg.showOsmWaterBodies && hydrologyProps.networkData) {
+      for (const wb of hydrologyProps.networkData.waterBodies) {
+        const isDam = wb.kind === 'dam' || wb.kind === 'reservoir';
+        const strokeColor = isDam ? '#b45309' : '#0e7490';
+        const fillColor = isDam ? '#f59e0b' : '#06b6d4';
+        const popupHtml = `<strong>${escapeHtmlSafe(wb.name)}</strong><br/>Categoría: ${escapeHtmlSafe(wb.kindLabel)}${
+          wb.areaHa !== null ? `<br/>Área aprox.: ${wb.areaHa.toLocaleString('es-MX')} ha` : ''
+        }<br/>Distancia: ${wb.distanceKm} km (${escapeHtmlSafe(wb.bearingCompass)})`;
+
+        if (wb.rings.length > 0) {
+          const poly = L.polygon(wb.rings, {
+            color: strokeColor,
+            weight: 2,
+            fillColor,
+            fillOpacity: 0.35,
+          });
+          poly.bindPopup(popupHtml);
+          poly.addTo(group);
+        } else {
+          const marker = L.circleMarker([wb.center.lat, wb.center.lng], {
+            radius: isDam ? 6.5 : 5,
+            color: '#ffffff',
+            weight: 2,
+            fillColor: strokeColor,
+            fillOpacity: 0.95,
+          });
+          marker.bindPopup(popupHtml);
+          marker.addTo(group);
+        }
+      }
+    }
+
+    // 5. Capa vectorial local importada por el usuario (GeoJSON / KML)
+    if (hydrologyProps.importedLayer) {
+      const userGeo = L.geoJSON(hydrologyProps.importedLayer.geojson, {
+        style: () => ({
+          color: '#7c3aed',
+          weight: 2.2,
+          fillColor: '#8b5cf6',
+          fillOpacity: 0.14,
+        }),
+        pointToLayer: (_feat, latlng) =>
+          L.circleMarker(latlng, {
+            radius: 5.5,
+            color: '#ffffff',
+            weight: 1.8,
+            fillColor: '#7c3aed',
+            fillOpacity: 0.95,
+          }),
+        onEachFeature: (feature, layer) => {
+          const props = feature.properties as Record<string, unknown> | null;
+          if (!props) return;
+          const entries = Object.entries(props)
+            .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
+            .slice(0, 8);
+          if (entries.length > 0) {
+            const html = entries
+              .map(
+                ([k, v]) =>
+                  `<strong>${escapeHtmlSafe(k)}:</strong> ${escapeHtmlSafe(String(v))}`
+              )
+              .join('<br/>');
+            layer.bindPopup(html);
+          }
+        },
+      });
+      userGeo.addTo(group);
+    }
+
+    group.addTo(map);
+    hydroVectorGroupRef.current = group;
+
+    return () => {
+      if (hydroVectorGroupRef.current && map.hasLayer(hydroVectorGroupRef.current)) {
+        map.removeLayer(hydroVectorGroupRef.current);
+      }
+      hydroVectorGroupRef.current = null;
+    };
+  }, [
+    hydrologyProps?.isHydrologyModuleActive,
+    hydrologyProps?.basinMatch,
+    hydrologyProps?.networkData,
+    hydrologyProps?.searchRadiusKm,
+    hydrologyProps?.overlayConfig.showBasinPolygon,
+    hydrologyProps?.overlayConfig.showOsmWaterways,
+    hydrologyProps?.overlayConfig.showOsmWaterBodies,
+    hydrologyProps?.overlayConfig.showSearchRadius,
+    hydrologyProps?.importedLayer,
+    center.lat,
+    center.lng,
+  ]);
+
+  // Encuadre solicitado desde el Módulo Hidrológico ("Centrar en cuenca" o importación GeoJSON/KML)
+  useEffect(() => {
+    const map = mapRef.current;
+    const target = hydrologyProps?.fitBoundsTarget;
+    if (!map || !target) return;
+    if (target.requestId === lastHydroFitRequestIdRef.current) return;
+
+    const validation = validateWgs84Bounds(target.bounds);
+    if (!validation.valid || !validation.bounds) return;
+
+    lastHydroFitRequestIdRef.current = target.requestId;
+    suppressAutoPanUntilRef.current = Date.now() + 1200;
+
+    const { south, west, north, east } = validation.bounds;
+    map.stop();
+    map.invalidateSize({ pan: false, animate: false });
+    map.fitBounds(
+      L.latLngBounds([south, west], [north, east]),
+      { padding: [36, 36], maxZoom: 15, animate: true }
+    );
+  }, [hydrologyProps?.fitBoundsTarget]);
 
   return <div ref={containerRef} className="w-full h-full z-0" />;
 };

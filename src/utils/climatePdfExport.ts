@@ -956,15 +956,15 @@ export async function exportClimateModuleToPdf300Dpi(
 
     // Metadatos de integridad de la normal
     if (meta) {
-      ensureSpace(14);
+      ensureSpace(16);
       doc.setFillColor(248, 250, 252);
       doc.setDrawColor(226, 232, 240);
-      doc.roundedRect(margin, y, contentWidth, 11.5, 1.5, 1.5, 'FD');
-      doc.setFontSize(7.4);
+      doc.roundedRect(margin, y, contentWidth, 13.5, 1.5, 1.5, 'FD');
+      doc.setFontSize(7.3);
       doc.setTextColor(30, 41, 59);
       doc.setFont('helvetica', 'bold');
       doc.text(
-        `Fuente: ${meta.providerName}  |  Periodo: ${meta.period}  |  Malla: ${meta.spatialResolution}`,
+        `Fuente: ${meta.providerName}  |  Modelo: ${meta.modelId}  |  Periodo: ${meta.period}`,
         margin + 3,
         y + 4.5
       );
@@ -975,12 +975,19 @@ export async function exportClimateModuleToPdf300Dpi(
           : 'N/D';
       const hrStr = climate.avgHumidity !== null ? `${climate.avgHumidity}%` : 'N/D';
       doc.text(
-        `Dataset: ${meta.dataset}  |  Cota de celda: ${gridElev}  |  Humedad Relativa Media Anual: ${hrStr}`,
+        `Malla: ${meta.spatialResolution}  |  Cota celda: ${gridElev}  |  HR Media Anual: ${hrStr}`,
         margin + 3,
-        y + 9.2
+        y + 8.8
       );
-      y += 14;
+      doc.text(
+        `Dataset: ${meta.dataset}`,
+        margin + 3,
+        y + 12.2
+      );
+      y += 15.5;
     }
+
+    const isEstimatedRange = meta?.tempRangeMethod === 'diurnal_range_derived';
 
     ensureSpace(78);
     const monthlyRows = climate.monthly.map((m, idx) => {
@@ -990,6 +997,7 @@ export async function exportClimateModuleToPdf300Dpi(
           : '0.0';
       const diurnal = (m.tempMax - m.tempMin).toFixed(1);
       const monthLabel = MONTH_FULL_NAMES[idx] || m.month;
+      const yearsLabel = `${m.validYearsTemp ?? 'N/D'}/${m.validYearsPrecip ?? 'N/D'}/${m.validYearsHumidity ?? 'N/D'}`;
       return [
         monthLabel,
         `${m.tempMax.toFixed(1)} °C`,
@@ -998,10 +1006,19 @@ export async function exportClimateModuleToPdf300Dpi(
         `${diurnal} °C`,
         `${m.precipitationMm.toFixed(1)} mm`,
         `${pct}%`,
+        yearsLabel,
       ];
     });
 
     const meanDiurnal = (climate.annualMaxTemp - climate.annualMinTemp).toFixed(1);
+    const summaryYears = meta?.validYearsByVariable
+      ? `${meta.validYearsByVariable.temperature.min}-${meta.validYearsByVariable.temperature.max}/${meta.validYearsByVariable.precipitation.min}-${meta.validYearsByVariable.precipitation.max}/${
+          meta.validYearsByVariable.humidity
+            ? `${meta.validYearsByVariable.humidity.min}-${meta.validYearsByVariable.humidity.max}`
+            : 'N/D'
+        }`
+      : `${meta?.yearsCount ?? 'N/D'}`;
+
     monthlyRows.push([
       'Media Anual / Total',
       `${climate.annualMaxTemp.toFixed(1)} °C`,
@@ -1010,22 +1027,23 @@ export async function exportClimateModuleToPdf300Dpi(
       `${meanDiurnal} °C`,
       `${climate.annualPrecipitation.toFixed(1)} mm`,
       '100.0%',
+      summaryYears,
     ]);
 
     autoTable(doc, {
       startY: y,
       margin: { left: margin, right: margin },
       theme: 'striped',
-      styles: { fontSize: 7.6, cellPadding: 2, halign: 'right', textColor: [30, 41, 59] },
+      styles: { fontSize: 7.2, cellPadding: 1.8, halign: 'right', textColor: [30, 41, 59] },
       headStyles: {
         fillColor: [15, 23, 42],
         textColor: 255,
         fontStyle: 'bold',
-        fontSize: 7.5,
+        fontSize: 7.1,
         halign: 'right',
       },
       columnStyles: {
-        0: { halign: 'left', fontStyle: 'bold', cellWidth: 34 },
+        0: { halign: 'left', fontStyle: 'bold', cellWidth: 28 },
         1: { textColor: [190, 18, 60] },
         2: { textColor: [180, 83, 9], fontStyle: 'bold' },
         3: { textColor: [3, 105, 161] },
@@ -1034,12 +1052,13 @@ export async function exportClimateModuleToPdf300Dpi(
       head: [
         [
           'Mes',
-          'T. Máx Media',
+          isEstimatedRange ? 'T. Máx Est.*' : 'T. Máx Media',
           'T. Media',
-          'T. Mín Media',
+          isEstimatedRange ? 'T. Mín Est.*' : 'T. Mín Media',
           'Amp. Diurna',
           'Precipitación',
           '% Anual',
+          'Años (T/P/HR)',
         ],
       ],
       body: monthlyRows,
@@ -1056,9 +1075,9 @@ export async function exportClimateModuleToPdf300Dpi(
     });
     y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 4;
 
-    if (meta?.tempRangeMethod === 'diurnal_range_derived') {
+    if (isEstimatedRange) {
       const merraNote =
-        'Nota metodológica del respaldo NASA POWER / MERRA-2: Las columnas T. Máx Media y T. Mín Media se calculan a partir de la temperatura media mensual (T2M) y la amplitud térmica diurna media (T2M_RANGE / 2), evitando los parámetros de extremos absolutos de NASA POWER.';
+        '*Estimación derivada (NASA POWER / MERRA-2): Las columnas T. Máx Est. y T. Mín Est. son estimaciones derivadas simétricas calculadas a partir de T2M ± T2M_RANGE / 2; no representan promedios observados de temperaturas máximas y mínimas diarias.';
       const merraLines = doc.splitTextToSize(merraNote, contentWidth - 8);
       const merraH = merraLines.length * 3.5 + 6;
       ensureSpace(merraH + 4);
@@ -1074,14 +1093,14 @@ export async function exportClimateModuleToPdf300Dpi(
   }
 
   // ============================================================================
-  // SECCIÓN 5: DOBLE VERIFICACIÓN OFICIAL (OMM 30 AÑOS VS. SMN / CONABIO)
+  // SECCIÓN 5: COMPARACIÓN CLIMÁTICA CON ESTACIÓN DE REFERENCIA (CATÁLOGO INTERNO)
   // ============================================================================
   if (dv) {
-    drawSectionTitle('5. DOBLE VERIFICACIÓN CLIMATOLÓGICA (NORMAL OMM vs. ESTACIÓN SMN / CONABIO)');
+    drawSectionTitle('5. COMPARACIÓN CLIMÁTICA CON ESTACIÓN DE REFERENCIA (CATÁLOGO INTERNO)');
 
-    // Dictamen de validación cruzada + índice de concordancia
-    const verdictLines = doc.splitTextToSize(dv.verdictDescription, contentWidth - 46);
-    const verdictH = Math.max(20, verdictLines.length * 3.6 + 11);
+    // Resumen categórico y cuantitativo (sin puntuaciones arbitrarias)
+    const verdictLines = doc.splitTextToSize(dv.verdictDescription, contentWidth - 8);
+    const verdictH = Math.max(20, verdictLines.length * 3.6 + 12);
     ensureSpace(verdictH + 6);
 
     doc.setFillColor(239, 246, 255);
@@ -1091,112 +1110,140 @@ export async function exportClimateModuleToPdf300Dpi(
     doc.setTextColor(29, 78, 216);
     doc.setFontSize(7.2);
     doc.setFont('helvetica', 'bold');
-    doc.text('DICTAMEN DE VALIDACIÓN CRUZADA', margin + 4, y + 4.8);
+    doc.text(
+      `COINCIDENCIA CATEGÓRICA: ${dv.categoricalMatchLabel.toUpperCase()}`,
+      margin + 4,
+      y + 4.8
+    );
 
     doc.setTextColor(15, 23, 42);
-    doc.setFontSize(9.5);
+    doc.setFontSize(9.2);
     doc.text(dv.verdictTitle, margin + 4, y + 9.5);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.6);
+    doc.setFontSize(7.5);
     doc.setTextColor(51, 65, 85);
     doc.text(verdictLines, margin + 4, y + 14);
-
-    // Recuadro de puntaje de concordancia a la derecha
-    const scoreX = margin + contentWidth - 36;
-    doc.setFillColor(255, 255, 255);
-    doc.setDrawColor(203, 213, 225);
-    doc.roundedRect(scoreX, y + 3, 32, verdictH - 6, 1.5, 1.5, 'FD');
-    doc.setTextColor(100, 116, 139);
-    doc.setFontSize(6.8);
-    doc.setFont('helvetica', 'bold');
-    doc.text('CONCORDANCIA', scoreX + 16, y + 7.8, { align: 'center' });
-    doc.setTextColor(4, 120, 87);
-    doc.setFontSize(13);
-    doc.text(`${dv.concordanceScore}%`, scoreX + 16, y + 14.5, { align: 'center' });
-
     y += verdictH + 4;
 
-    // Tabla comparativa Fuente 1 vs Fuente 2
+    // Aviso de catálogo interno no certificado
+    const catLines = doc.splitTextToSize(dv.catalogDisclaimer, contentWidth - 8);
+    const catH = catLines.length * 3.4 + 6;
+    ensureSpace(catH + 4);
+    doc.setFillColor(255, 251, 235);
+    doc.setDrawColor(251, 191, 36);
+    doc.roundedRect(margin, y, contentWidth, catH, 1.5, 1.5, 'FD');
+    doc.setTextColor(146, 64, 14);
+    doc.setFontSize(7.2);
+    doc.setFont('helvetica', 'bold');
+    doc.text('Procedencia de estaciones (Catálogo interno no certificado):', margin + 4, y + 4.2);
+    doc.setFont('helvetica', 'normal');
+    doc.text(catLines, margin + 4, y + 7.8);
+    y += catH + 4;
+
+    // Tabla comparativa Fuente 1 vs Fuente 2 + Diferencias Cuantitativas
     const st = dv.stationSource;
+    const qc = dv.quantitativeComparison;
     const primaryElev =
       dv.primarySource.gridElevationMeters !== null &&
       dv.primarySource.gridElevationMeters !== undefined
         ? `${dv.primarySource.gridElevationMeters} m`
         : 'N/D';
 
-    ensureSpace(58);
+    ensureSpace(64);
     autoTable(doc, {
       startY: y,
       margin: { left: margin, right: margin },
       theme: 'grid',
-      styles: { fontSize: 7.6, cellPadding: 2.2, textColor: [30, 41, 59] },
-      headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold', fontSize: 7.6 },
+      styles: { fontSize: 7.4, cellPadding: 2.0, textColor: [30, 41, 59] },
+      headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold', fontSize: 7.4 },
       columnStyles: {
-        0: { cellWidth: 42, fontStyle: 'bold', fillColor: [248, 250, 252] },
-        1: { cellWidth: 70 },
-        2: { cellWidth: 70 },
+        0: { cellWidth: 38, fontStyle: 'bold', fillColor: [248, 250, 252] },
+        1: { cellWidth: 54 },
+        2: { cellWidth: 54 },
+        3: { cellWidth: 36 },
       },
       head: [
         [
           'Indicador',
           'Fuente 1: Normal OMM (30 Años)',
-          'Fuente 2: Estación Oficial SMN / CONABIO',
+          'Fuente 2: Catálogo Interno de Ref.',
+          'Diferencia (F1 − F2)',
         ],
       ],
       body: [
         [
           'Proveedor / Estación',
-          dv.primarySource.name,
+          `${dv.primarySource.name} [${dv.primarySource.modelId}]`,
           st
-            ? `${st.stationName} (ID: ${st.stationId}) — ${st.state}`
-            : 'Punto fuera de la red nacional de estaciones SMN (México)',
+            ? `${st.stationName} (Clave: ${st.stationId}) — ${st.state}`
+            : 'Sin estación en catálogo interno',
+          st ? `Dist.: ${st.distanceKm} km (${st.bearingCompass})` : 'N/A',
         ],
         [
-          'Periodo / Agencia',
+          'Periodo / Referencia',
           dv.primarySource.period,
-          st ? st.sourceAgency : 'N/A',
+          st ? st.climatologicalPeriod : 'N/A',
+          st ? 'Catálogo interno' : 'N/A',
         ],
         [
-          'Resolución / Distancia',
-          `${dv.primarySource.spatialResolution || 'Verificada'} (Cota celda: ${primaryElev})`,
-          st
-            ? `A ${st.distanceKm} km (${st.bearingCompass}, ${st.bearingDeg.toFixed(1)}°) · Altitud: ${st.stationElevationMeters} m s.n.m. (Δ ${st.altitudeDeltaMeters > 0 ? `+${st.altitudeDeltaMeters}` : st.altitudeDeltaMeters} m)`
-            : 'N/A',
+          'Resolución / Altitud',
+          `${dv.primarySource.spatialResolution || 'Verificada'} (Celda: ${primaryElev})`,
+          st ? `Altitud: ${st.stationElevationMeters} m s.n.m.` : 'N/A',
+          qc ? `ΔAlt: ${qc.altitudeDeltaMeters > 0 ? `+${qc.altitudeDeltaMeters}` : qc.altitudeDeltaMeters} m` : 'N/A',
         ],
         [
           'Temp. Media Anual',
           `${dv.primarySource.annualMeanTemp} °C`,
           st ? `${st.annualMeanTemp} °C` : 'N/A',
+          qc ? `${qc.tempDiffC > 0 ? '+' : ''}${qc.tempDiffC.toFixed(1)} °C` : 'N/A',
         ],
         [
           'Precipitación Anual',
           `${dv.primarySource.annualPrecipitation} mm`,
           st ? `${st.annualPrecipitation} mm` : 'N/A',
+          qc
+            ? `${qc.precipDiffMm > 0 ? '+' : ''}${qc.precipDiffMm.toFixed(1)} mm${
+                qc.precipDiffPct !== null
+                  ? ` (${qc.precipDiffPct > 0 ? '+' : ''}${qc.precipDiffPct.toFixed(1)}%)`
+                  : ''
+              }`
+            : 'N/A',
         ],
         [
           'Cociente P/T',
           `${dv.primarySource.ptQuotient} mm/°C`,
           st ? `${st.ptQuotient} mm/°C` : 'N/A',
+          qc ? `${qc.ptDiff > 0 ? '+' : ''}${qc.ptDiff.toFixed(1)} mm/°C` : 'N/A',
         ],
         [
-          'Fórmula E. García',
-          dv.primarySource.formula,
-          st ? st.officialFormula : 'N/A',
+          'Grupo / Fórmula',
+          `${dv.primaryGroupCode} · ${dv.primarySource.formula}`,
+          st ? `${dv.stationGroupCode} · ${st.officialFormula}` : 'N/A',
+          dv.categoricalMatch === 'same_group'
+            ? 'Mismo grupo'
+            : dv.categoricalMatch === 'adjacent_group'
+              ? 'Adyacente'
+              : dv.categoricalMatch === 'different_group'
+                ? 'Distinto'
+                : 'N/A',
         ],
-        [
-          'Nombre del Clima',
-          dv.primarySource.climateName,
-          st ? st.officialClimateName : 'N/A',
-        ],
-        ...(st && st.notes
-          ? [['Observaciones SMN', 'Cálculo directo sin interpolación sintética', st.notes]]
+        ...(st
+          ? [
+              ['Ref. Documental', 'Serie reanálisis directa', st.documentaryReference, 'No certificada'],
+              [
+                'URL / Fecha Consulta',
+                'API Open-Meteo / NASA POWER',
+                `URL: ${st.sourceUrl || 'No verificada'} | Fecha: ${st.consultedDate || 'No registrada'}`,
+                'Trazabilidad',
+              ],
+            ]
           : []),
       ],
     });
     y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 4;
 
-    // Cláusula de Cero Invención de Datos Meteorológicos
+    // Cláusula de Trazabilidad
     const disclaimerLines = doc.splitTextToSize(dv.zeroInventionDisclaimer, contentWidth - 8);
     const disclaimerH = disclaimerLines.length * 3.5 + 9;
     ensureSpace(disclaimerH + 4);
@@ -1206,7 +1253,7 @@ export async function exportClimateModuleToPdf300Dpi(
     doc.setTextColor(6, 95, 70);
     doc.setFontSize(7.6);
     doc.setFont('helvetica', 'bold');
-    doc.text('Garantía de Cero Invención de Datos Meteorológicos:', margin + 4, y + 5);
+    doc.text('Protocolo de Trazabilidad y Cero Invención de Datos:', margin + 4, y + 5);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.3);
     doc.text(disclaimerLines, margin + 4, y + 9.5);

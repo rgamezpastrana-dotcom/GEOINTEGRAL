@@ -48,24 +48,35 @@ export interface MonthlyClimate {
   tempMax: number;
   tempMin: number;
   precipitationMm: number;
+  validYearsTemp?: number;
+  validYearsPrecip?: number;
+  validYearsHumidity?: number;
+  isTempRangeEstimated?: boolean;
 }
 
 export interface EnriquetaGarciaClimate {
   formula: string; // e.g., "C(w1)(w)(b')ig"
   climateName: string; // e.g., "Templado subhúmedo con lluvias en verano"
-  mainGroup: string; // A (Cálido), (A)C (Semicálido), B (Seco), C (Templado), C(E) / E (Semifrío/Frío)
+  mainGroup: string; // A (Cálido), A(C)/(A)C (Semicálido), B (Seco), C (Templado), C(E) / E (Semifrío/Frío)
   moistureSubtype: string; // w0, w1, w2, m, f, etc.
   winterRainPercentage: number; // % de lluvia en meses fríos invernales
-  winterRainCategory: string; // "(w)": 5-10.2%, "(w')": >10.2%, "w": <5%
+  winterRainCategory: string; // "(w)": <5%, "w": 5-10.2%, "(x')": >10.2%, "s": >36%
   ptQuotient: number; // Cociente P/T (mm/°C)
   thermalOscillation: number; // Diferencia entre mes más cálido y más frío
   thermalOscillationCategory: string; // i (<5°C), i' (5-7°C), e (7-14°C), e' (>14°C)
-  summerType: string; // a (verano cálido), b (verano fresco), c
+  summerType: string; // a (verano cálido), b/b' (verano fresco), c
   gangesRegime: boolean; // Marcha tipo Ganges (mes más cálido antes del solsticio de verano)
   canicula: boolean; // Presencia de sequía intraestival / canícula
   detailedDescription: string;
   stationSiteNote: string; // Nota del sitio del cual se expresan los valores
+  aridityLimitMm?: number; // Límite de aridez r de Köppen–García en mm
+  hemisphere?: 'N' | 'S';
+  bibliographicReference?: string;
 }
+
+export type StationProvenanceStatus =
+  | 'unverified_internal_reference'
+  | 'verified_primary_source';
 
 export interface StationVerification {
   stationId: string;
@@ -86,13 +97,30 @@ export interface StationVerification {
   thermalOscillation: number;
   sourceAgency: string;
   notes: string;
+  catalogOrigin: 'internal_reference_catalog';
+  documentaryReference: string;
+  climatologicalPeriod: string;
+  sourceUrl: string | null;
+  consultedDate: string | null;
+  provenanceStatus: StationProvenanceStatus;
+}
+
+export interface VariableValidYearsRange {
+  min: number;
+  max: number;
 }
 
 export interface ClimateSourceMetadata {
   providerName: string;
+  modelId: string;
   dataset: string;
   period: string;
   yearsCount: number;
+  validYearsByVariable?: {
+    temperature: VariableValidYearsRange;
+    precipitation: VariableValidYearsRange;
+    humidity: VariableValidYearsRange | null;
+  };
   spatialResolution: string;
   gridElevationMeters: number | null;
   tempRangeMethod: 'direct_daily_mean' | 'diurnal_range_derived';
@@ -100,14 +128,35 @@ export interface ClimateSourceMetadata {
   isFallback: boolean;
 }
 
+export type ClimateCategoricalMatch =
+  | 'same_group'
+  | 'adjacent_group'
+  | 'different_group'
+  | 'no_reference_station';
+
+export interface ClimateQuantitativeComparison {
+  tempDiffC: number; // Reanálisis - Estación (°C)
+  precipDiffMm: number; // Reanálisis - Estación (mm)
+  precipDiffPct: number | null; // ((Reanálisis - Estación) / Estación) * 100 (%)
+  ptDiff: number; // Reanálisis P/T - Estación P/T
+  altitudeDeltaMeters: number; // Sitio - Estación (m)
+}
+
 export interface DoubleVerificationData {
   status: 'full_concordance' | 'topographic_variation' | 'microclimate_transition' | 'international' | 'unverified';
   verdictTitle: string;
   verdictDescription: string;
-  concordanceScore: number; // 0 a 100
+  categoricalMatch: ClimateCategoricalMatch;
+  categoricalMatchLabel: string;
+  primaryGroupCode: string;
+  stationGroupCode: string | null;
+  quantitativeComparison: ClimateQuantitativeComparison | null;
+  isInternalCatalog: boolean;
+  catalogDisclaimer: string;
   isMexicoTerritory: boolean;
   primarySource: {
     name: string;
+    modelId: string;
     period: string;
     spatialResolution?: string;
     gridElevationMeters?: number | null;

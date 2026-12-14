@@ -66,16 +66,35 @@ export function exportToCSV(report: LocationReport) {
     ['Régimen de Verano', garcia?.summerType || 'N/A', ''],
     ['Marcha Ganges (g)', garcia?.gangesRegime ? 'Presente (mes más cálido antes del solsticio)' : 'Ausente', ''],
     ['Canícula / Sequía Intraestival (w\'\')', garcia?.canicula ? 'Presente (disminución de lluvias en julio/agosto)' : 'Ausente', ''],
-    ['Fuente Climatológica Activa', report.climate.sourceMetadata?.providerName || 'No disponible', report.climate.sourceMetadata ? `${report.climate.sourceMetadata.period} | ${report.climate.sourceMetadata.spatialResolution}` : ''],
+    ['Fuente Climatológica Activa', report.climate.sourceMetadata?.providerName || 'No disponible', report.climate.sourceMetadata ? `Modelo: ${report.climate.sourceMetadata.modelId} | ${report.climate.sourceMetadata.period} | ${report.climate.sourceMetadata.spatialResolution}` : ''],
+    ['Método T. Máx / T. Mín', report.climate.sourceMetadata?.tempRangeMethod === 'diurnal_range_derived' ? 'Estimación derivada (NASA POWER: T2M ± T2M_RANGE / 2)' : 'Promedio directo de extremos diarios (Open-Meteo)', ''],
     ['Humedad Relativa Media Anual', report.climate.avgHumidity !== null ? `${report.climate.avgHumidity} %` : 'N/D', 'Observada / reanálisis sin estimación sintética'],
     ['NOTA DEL SITIO (FUENTE DE VALORES)', report.climate.stationNote || garcia?.stationSiteNote || 'Normal climatológica OMM 1991–2020', ''],
     [''],
     ['5. DESGLOSE CLIMÁTICO MENSUAL (NORMALES OMM 1991-2020 / CLIMOGRAMA)'],
-    ['Mes', 'Temp. Media (°C)', 'Temp. Máx Media (°C)', 'Temp. Mín Media (°C)', 'Precipitación (mm)'],
+    [
+      'Mes',
+      'Temp. Media (°C)',
+      report.climate.sourceMetadata?.tempRangeMethod === 'diurnal_range_derived' ? 'Temp. Máx Est. (°C)' : 'Temp. Máx Media (°C)',
+      report.climate.sourceMetadata?.tempRangeMethod === 'diurnal_range_derived' ? 'Temp. Mín Est. (°C)' : 'Temp. Mín Media (°C)',
+      'Precipitación (mm)',
+      'Años válidos T',
+      'Años válidos P',
+      'Años válidos HR',
+    ],
   ];
 
   for (const m of report.climate.monthly) {
-    rows.push([m.month, m.tempAvg.toFixed(1), m.tempMax.toFixed(1), m.tempMin.toFixed(1), m.precipitationMm.toFixed(1)]);
+    rows.push([
+      m.month,
+      m.tempAvg.toFixed(1),
+      m.tempMax.toFixed(1),
+      m.tempMin.toFixed(1),
+      m.precipitationMm.toFixed(1),
+      m.validYearsTemp !== undefined ? String(m.validYearsTemp) : 'N/D',
+      m.validYearsPrecip !== undefined ? String(m.validYearsPrecip) : 'N/D',
+      m.validYearsHumidity !== undefined ? String(m.validYearsHumidity) : 'N/D',
+    ]);
   }
   if (report.climate.monthly.length === 12) {
     rows.push([
@@ -84,6 +103,9 @@ export function exportToCSV(report: LocationReport) {
       report.climate.annualMaxTemp.toFixed(1),
       report.climate.annualMinTemp.toFixed(1),
       report.climate.annualPrecipitation.toFixed(1),
+      '',
+      '',
+      '',
     ]);
   }
 

@@ -1,5 +1,11 @@
 import type { Coordinates } from '../../types';
-import type { GeoBounds } from '../../types/terrain';
+import type {
+  AnalysisResolutionZoom,
+  GeoBounds,
+  NativeGridMetadata,
+  ProfileAnalysisMode,
+  TpiWindowRadius,
+} from '../../types/terrain';
 import {
   assertBufferBounds,
   assertPaddedRasterMatrixValid,
@@ -10,6 +16,7 @@ import {
   decodeTerrariumRgb,
   haversineDistanceMeters,
   isValidElevation,
+  WEB_MERCATOR_HALF_WORLD,
   webMercatorMetersPerPixel,
 } from './terrainMath';
 
@@ -590,17 +597,21 @@ export interface Point3x3Sample {
   dyM: number;
   resolutionM: number;
   zoomUsed: number;
+  tpiMultiscale?: number | null;
+  tpiRadiusCells?: TpiWindowRadius;
 }
 
 /**
  * Extrae una vecindad exacta 3×3 en torno a (lat, lng) respetando teselas adyacentes
  * y devolviendo el espaciado horizontal real en metros a la latitud consultada.
+ * Si tpiRadiusCells > 1, evalúa el TPI multiescala en la ventana (2r+1)×(2r+1) en píxeles reales.
  */
 export async function sampleTerrariumPoint3x3(
   lat: number,
   lng: number,
   preferredZoom = 13,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  tpiRadiusCells: TpiWindowRadius = 1
 ): Promise<Point3x3Sample | null> {
   const z = Math.max(TERRARIUM_MIN_ZOOM, Math.min(TERRARIUM_MAX_ZOOM, Math.round(preferredZoom)));
   const { tx, ty } = lngLatToTileFloat(lng, lat, z);
@@ -618,8 +629,59 @@ export async function sampleTerrariumPoint3x3(
   const cx = px + 1;
   const cy = py + 1;
   const p = tile.padded;
+  const z5 = p[cy * PW + cx];
 
   const mpp = webMercatorMetersPerPixel(lat, z);
+
+  let tpiMultiscale: number | null | undefined = undefined;
+  if (tpiRadiusCells > 1 && Number.isFinite(z5)) {
+    const r = tpiRadiusCells;
+    const gx0 = tileX * TERRARIUM_TILE_SIZE + px;
+    const gy0 = tileY * TERRARIUM_TILE_SIZE + py;
+
+    // Identificar teselas requeridas para el radio r
+    const neededTiles = new Map<string, { tx: number; ty: number }>();
+    for (let dy = -r; dy <= r; dy++) {
+      const gy = gy0 + dy;
+      const nty = Math.floor(gy / TERRARIUM_TILE_SIZE);
+      for (let dx = -r; dx <= r; dx++) {
+        const gx = gx0 + dx;
+        const ntx = Math.floor(gx / TERRARIUM_TILE_SIZE);
+        neededTiles.set(`${ntx},${nty}`, { tx: ntx, ty: nty });
+      }
+    }
+
+    const tileMap = new Map<string, Float32Array | null>();
+    await Promise.all(
+      Array.from(neededTiles.values()).map(async ({ tx: ntx, ty: nty }) => {
+        const data = await fetchTerrariumTile(z, ntx, nty, signal);
+        tileMap.set(`${ntx},${nty}`, data);
+      })
+    );
+
+    let sum = 0;
+    let count = 0;
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const gx = gx0 + dx;
+        const gy = gy0 + dy;
+        const ntx = Math.floor(gx / TERRARIUM_TILE_SIZE);
+        const nty = Math.floor(gy / TERRARIUM_TILE_SIZE);
+        const tData = tileMap.get(`${ntx},${nty}`);
+        if (!tData) continue;
+        const lx = gx - ntx * TERRARIUM_TILE_SIZE;
+        const ly = gy - nty * TERRARIUM_TILE_SIZE;
+        const v = tData[ly * TERRARIUM_TILE_SIZE + lx];
+        if (Number.isFinite(v)) {
+          sum += v;
+          count += 1;
+        }
+      }
+    }
+    const minRequired = Math.max(4, Math.floor(((2 * r + 1) * (2 * r + 1) - 1) * 0.25));
+    tpiMultiscale = count >= minRequired ? z5 - sum / count : null;
+  }
 
   return {
     z: [
@@ -627,7 +689,7 @@ export async function sampleTerrariumPoint3x3(
       p[(cy - 1) * PW + cx],
       p[(cy - 1) * PW + (cx + 1)],
       p[cy * PW + (cx - 1)],
-      p[cy * PW + cx],
+      z5,
       p[cy * PW + (cx + 1)],
       p[(cy + 1) * PW + (cx - 1)],
       p[(cy + 1) * PW + cx],
@@ -637,6 +699,8 @@ export async function sampleTerrariumPoint3x3(
     dyM: mpp,
     resolutionM: mpp,
     zoomUsed: z,
+    tpiMultiscale,
+    tpiRadiusCells,
   };
 }
 
@@ -645,6 +709,7 @@ export interface PaddedRegionResult {
   width: number;
   height: number;
   bounds: GeoBounds;
+  nativeGrid?: NativeGridMetadata;
   dxPerRowM: Float32Array;
   dyPerRowM: Float32Array;
   zoomUsed: number;
@@ -846,6 +911,12 @@ export async function extractTerrariumRegionPadded(
     `aws-terrarium-z${chosenZoom}`
   );
 
+  const worldPixels = Math.pow(2, chosenZoom) * TERRARIUM_TILE_SIZE;
+  const mercMinX = (xMinPx / worldPixels) * (2 * WEB_MERCATOR_HALF_WORLD) - WEB_MERCATOR_HALF_WORLD;
+  const mercMaxX = (xMaxPx / worldPixels) * (2 * WEB_MERCATOR_HALF_WORLD) - WEB_MERCATOR_HALF_WORLD;
+  const mercMaxY = WEB_MERCATOR_HALF_WORLD - (yMinPx / worldPixels) * (2 * WEB_MERCATOR_HALF_WORLD);
+  const mercMinY = WEB_MERCATOR_HALF_WORLD - (yMaxPx / worldPixels) * (2 * WEB_MERCATOR_HALF_WORLD);
+
   return {
     paddedElevations,
     width,
@@ -856,6 +927,18 @@ export async function extractTerrariumRegionPadded(
       south: actualSE.lat,
       east: actualSE.lng,
     },
+    nativeGrid: {
+      crsCode: 'EPSG:3857',
+      epsgCode: 3857,
+      isProjected: true,
+      bounds: {
+        minX: mercMinX,
+        minY: mercMinY,
+        maxX: mercMaxX,
+        maxY: mercMaxY,
+      },
+      linearUnitToMeters: 1,
+    },
     dxPerRowM,
     dyPerRowM,
     zoomUsed: chosenZoom,
@@ -864,13 +947,20 @@ export async function extractTerrariumRegionPadded(
   };
 }
 
+export interface ProfileSamplingOptions {
+  mode?: ProfileAnalysisMode;
+  intervalMeters?: number | null;
+  analysisZoom?: AnalysisResolutionZoom;
+  maxSamples?: number;
+}
+
 /**
  * Genera muestras equidistantes a lo largo de una polilínea y muestrea su altitud
  * por interpolación bilineal sobre AWS Terrain Tiles sin fabricar valores cuando hay NoData.
  */
 export async function sampleTerrariumProfile(
   vertices: Coordinates[],
-  maxSamples = 220,
+  maxSamplesOrOptions: number | ProfileSamplingOptions = 220,
   onProgress?: (pct: number) => void,
   signal?: AbortSignal
 ): Promise<{
@@ -882,6 +972,13 @@ export async function sampleTerrariumProfile(
   if (vertices.length < 2) {
     throw new Error('Se requieren al menos dos vértices para generar un perfil topográfico.');
   }
+
+  const opts: ProfileSamplingOptions =
+    typeof maxSamplesOrOptions === 'number'
+      ? { maxSamples: maxSamplesOrOptions, mode: 'detailed' }
+      : maxSamplesOrOptions;
+  const mode: ProfileAnalysisMode = opts.mode ?? 'detailed';
+  const maxAllowed = opts.maxSamples ?? (mode === 'fast' ? 220 : 1200);
 
   const segLengths: number[] = [];
   let totalDistM = 0;
@@ -900,21 +997,39 @@ export async function sampleTerrariumProfile(
     throw new Error('La longitud de la trayectoria es demasiado corta (< 1 m).');
   }
 
-  // Elegir zoom óptimo según longitud de la trayectoria para balancear precisión y número de teselas
-  let zoom = 14;
-  if (totalDistM > 300_000) zoom = 9;
-  else if (totalDistM > 120_000) zoom = 10;
-  else if (totalDistM > 45_000) zoom = 11;
-  else if (totalDistM > 18_000) zoom = 12;
-  else if (totalDistM > 5_000) zoom = 13;
+  // Elegir zoom de análisis independiente del zoom visual del mapa
+  let zoom: number;
+  if (typeof opts.analysisZoom === 'number') {
+    zoom = Math.max(10, Math.min(TERRARIUM_MAX_ZOOM, opts.analysisZoom));
+  } else {
+    zoom = mode === 'detailed' ? 14 : 13;
+    if (totalDistM > 300_000) zoom = mode === 'detailed' ? 10 : 9;
+    else if (totalDistM > 120_000) zoom = mode === 'detailed' ? 11 : 10;
+    else if (totalDistM > 45_000) zoom = mode === 'detailed' ? 12 : 11;
+    else if (totalDistM > 18_000) zoom = mode === 'detailed' ? 13 : 12;
+    else if (totalDistM > 5_000) zoom = mode === 'detailed' ? 14 : 13;
+  }
 
-  const sampleCount = Math.max(
-    24,
-    Math.min(
-      maxSamples,
-      Math.round(totalDistM / Math.max(15, webMercatorMetersPerPixel(vertices[0].lat, zoom))) + 1
-    )
-  );
+  // Limitar explosión de teselas en trayectorias muy largas
+  const midLat = vertices[Math.floor(vertices.length / 2)].lat;
+  while (zoom > 9) {
+    const mpp = webMercatorMetersPerPixel(midLat, zoom);
+    const approxTiles = Math.ceil(totalDistM / (mpp * TERRARIUM_TILE_SIZE));
+    const tileCap = mode === 'fast' ? 24 : 72;
+    if (approxTiles <= tileCap) break;
+    zoom -= 1;
+  }
+
+  const mppAtZoom = webMercatorMetersPerPixel(midLat, zoom);
+  let targetSamples: number;
+  if (opts.intervalMeters && Number.isFinite(opts.intervalMeters) && opts.intervalMeters > 0) {
+    targetSamples = Math.max(2, Math.round(totalDistM / opts.intervalMeters) + 1);
+  } else {
+    const autoStep = mode === 'fast' ? Math.max(30, mppAtZoom * 2) : Math.max(10, mppAtZoom);
+    targetSamples = Math.max(24, Math.round(totalDistM / autoStep) + 1);
+  }
+
+  const sampleCount = Math.max(2, Math.min(maxAllowed, targetSamples));
   const stepM = totalDistM / (sampleCount - 1);
 
   const sampleCoords: Coordinates[] = [];

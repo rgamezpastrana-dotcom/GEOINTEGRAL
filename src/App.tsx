@@ -6,7 +6,9 @@ import { ModuleNavBar } from './components/ModuleNavBar';
 import { TerritorialModule } from './components/modules/TerritorialModule';
 import { ClimateModule } from './components/modules/ClimateModule';
 import { ReliefModule } from './components/modules/ReliefModule';
+import { HydrologyModule } from './components/modules/HydrologyModule';
 import { useReliefAnalysis } from './hooks/useReliefAnalysis';
+import { useHydrologyAnalysis } from './hooks/useHydrologyAnalysis';
 import { Coordinates, LocationReport, NearbyLocality, OpenBasemapId, TerrestrialRoute } from './types';
 import { DEFAULT_BASEMAP_ID, getBasemapDefinition } from './config/basemaps';
 import { AppModuleId } from './config/modules';
@@ -298,6 +300,8 @@ export default function App() {
     handleCoordinatesChange
   );
 
+  const hydrology = useHydrologyAnalysis(coordinates, activeModule === 'hydrology');
+
   // Manejador de cálculo de ruta terrestre para una localidad específica
   const handleCalculateRoute = async (locality: NearbyLocality) => {
     setIsLoadingRoute(true);
@@ -549,18 +553,32 @@ export default function App() {
             onUndoDraftVertex: relief.handleUndoDraftVertex,
             onCancelDrawing: relief.handleCancelDrawing,
           }}
+          hydrologyProps={{
+            isHydrologyModuleActive: activeModule === 'hydrology',
+            basinMatch: hydrology.state.basinMatch,
+            networkData: hydrology.state.networkData,
+            searchRadiusKm: hydrology.state.searchRadiusKm,
+            overlayConfig: hydrology.state.overlayConfig,
+            importedLayer: hydrology.state.importedLayer,
+            fitBoundsTarget: hydrology.fitBoundsRequest,
+          }}
         />
 
-        {/* Barra de navegación modular extensible (Territorial, Climatología, Relieve y futuros módulos) */}
+        {/* Barra de navegación modular extensible (Territorial, Climatología, Relieve e Hidrología) */}
         <ModuleNavBar
           activeModule={activeModule}
           onSelectModule={setActiveModule}
           report={report}
           isLoading={isLoading}
+          hydrologyBadge={
+            hydrology.state.basinMatch
+              ? hydrology.state.basinMatch.region.code
+              : null
+          }
         />
 
         {/* Estado de Carga Global */}
-        {isLoading && activeModule !== 'relief' && (
+        {isLoading && activeModule !== 'relief' && activeModule !== 'hydrology' && (
           <div className="mb-4 flex items-center justify-center space-x-2 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-medium animate-pulse">
             <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
             <span>Calculando coordenadas UTM, altitud msnm, clima según Enriqueta García y rumbos...</span>
@@ -612,6 +630,12 @@ export default function App() {
             layerConfig={relief.layerConfig}
             onLayerConfigChange={relief.handleLayerConfigChange}
             onSelectLayer={relief.handleSelectLayer}
+            analysisZoom={relief.analysisZoom}
+            onAnalysisZoomChange={relief.setAnalysisZoom}
+            profileMode={relief.profileMode}
+            onProfileModeChange={relief.setProfileMode}
+            profileIntervalM={relief.profileIntervalM}
+            onProfileIntervalMChange={relief.setProfileIntervalM}
             viewMode={relief.viewMode}
             onViewModeChange={relief.setViewMode}
             terrain3DConfig={relief.terrain3DConfig}
@@ -629,15 +653,35 @@ export default function App() {
             surfaceResult={relief.surfaceResult}
             isAnalyzingSurface={relief.isAnalyzingSurface}
             surfaceProgress={relief.surfaceProgress}
+            onRerunSurface={relief.rerunSurfaceAnalysis}
             onCancelSurface={relief.cancelSurfaceAnalysis}
             onClearSurface={relief.clearSurfaceAnalysis}
             profileVertices={relief.profileVertices}
             profileResult={relief.profileResult}
             isComputingProfile={relief.isComputingProfile}
             profileProgress={relief.profileProgress}
+            onRerunProfile={relief.rerunProfileAnalysis}
             onCancelProfile={relief.cancelProfileAnalysis}
             onClearProfile={relief.clearProfileAnalysis}
             onHoverProfileSample={relief.handleHoverProfileSample}
+          />
+        )}
+
+        {activeModule === 'hydrology' && (
+          <HydrologyModule
+            coordinates={coordinates}
+            report={report}
+            state={hydrology.state}
+            activeBasemap={activeBasemap}
+            getMapViewport={getMapViewport}
+            onSearchRadiusChange={hydrology.setSearchRadiusKm}
+            onRefresh={hydrology.refreshAnalysis}
+            onToggleWmsLayer={hydrology.toggleWmsLayer}
+            onUpdateOverlayConfig={hydrology.updateOverlayConfig}
+            onFitToBasin={hydrology.handleFitToBasin}
+            onSelectCoordinates={handleSelectLocation}
+            onImportVectorFile={hydrology.handleImportHydroVector}
+            onClearImportedLayer={hydrology.handleClearImportedLayer}
           />
         )}
       </main>

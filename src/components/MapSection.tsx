@@ -22,7 +22,11 @@ import {
 import { Coordinates, LocationReport, NearbyLocality, OpenBasemapId, TerrestrialRoute } from '../types';
 import { OPEN_BASEMAPS, getBasemapDefinition } from '../config/basemaps';
 import { HYPSOMETRIC_CSS_GRADIENT } from '../utils/hypsometricRenderer';
-import { LeafletMap, type LeafletReliefOverlayProps } from './LeafletMap';
+import {
+  LeafletMap,
+  type LeafletHydrologyOverlayProps,
+  type LeafletReliefOverlayProps,
+} from './LeafletMap';
 import { Terrain3DMap } from './terrain/Terrain3DMap';
 import type { MapViewportSnapshot } from '../utils/exportMapPng';
 import { MAIN_MAP_CONTAINER_ID } from '../hooks/useReliefAnalysis';
@@ -57,6 +61,7 @@ interface MapSectionProps {
   viewportRef: React.MutableRefObject<MapViewportSnapshot>;
   onViewportChange?: (view: MapViewportSnapshot) => void;
   reliefProps?: MapSectionReliefProps;
+  hydrologyProps?: LeafletHydrologyOverlayProps;
 }
 
 interface ExportCompatibilityErrorState {
@@ -75,6 +80,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
   viewportRef,
   onViewportChange,
   reliefProps,
+  hydrologyProps,
 }) => {
   const [isCrosshairActive, setIsCrosshairActive] = useState(true);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
@@ -655,6 +661,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
             onViewChange={handleViewChange}
             onBasemapFallback={handleBasemapFallback}
             reliefProps={reliefProps}
+            hydrologyProps={hydrologyProps}
           />
         )}
 
@@ -752,23 +759,49 @@ export const MapSection: React.FC<MapSectionProps> = ({
             );
           })()
         ) : (
-          /* Leyenda de Rampa Hipsométrica (visible en modo Topográfico sin capa temática) */
-          activeBasemap.kind === 'hypsometric' && (
-            <div className="absolute bottom-7 right-3 z-10 bg-white/92 backdrop-blur-xs text-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-300 shadow-md hidden sm:block">
-              <div className="text-[10px] font-semibold text-slate-700 mb-1">
-                Rampa hipsométrica (m s.n.m.)
+          /* Leyenda de Rampa Hipsométrica o Simbología Hidrológica */
+          hydrologyProps?.isHydrologyModuleActive ? (
+            <div className="absolute bottom-7 right-3 z-10 bg-white/95 backdrop-blur-xs text-slate-800 px-3 py-2 rounded-lg border border-sky-200 shadow-md hidden sm:block max-w-[235px]">
+              <div className="text-[10px] font-bold text-sky-900 mb-1">
+                Simbología Hidrológica
               </div>
-              <div
-                className="w-44 h-2.5 rounded-xs border border-slate-400/70"
-                style={{ background: HYPSOMETRIC_CSS_GRADIENT }}
-              />
-              <div className="flex justify-between text-[9px] font-mono text-slate-600 mt-0.5">
-                <span>0</span>
-                <span>1,300</span>
-                <span>2,600</span>
-                <span>4,000+</span>
+              <div className="space-y-1 text-[10px] text-slate-600">
+                <div className="flex items-center gap-2">
+                  <span className="inline-block w-4 h-2.5 rounded-xs bg-sky-400/25 border border-dashed border-sky-700" />
+                  <span>Cuenca CONAGUA (Con disp.)</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="inline-block w-4 h-2.5 rounded-xs bg-rose-400/25 border border-dashed border-rose-700" />
+                  <span>Cuenca CONAGUA (Sin disp.)</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="inline-block w-4 h-[2.5px] bg-blue-700" />
+                  <span>Ríos / Arroyos (OSM)</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="inline-block w-3 h-3 rounded-full bg-cyan-400/45 border border-cyan-700" />
+                  <span>Cuerpos de agua / Presas</span>
+                </div>
               </div>
             </div>
+          ) : (
+            activeBasemap.kind === 'hypsometric' && (
+              <div className="absolute bottom-7 right-3 z-10 bg-white/92 backdrop-blur-xs text-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-300 shadow-md hidden sm:block">
+                <div className="text-[10px] font-semibold text-slate-700 mb-1">
+                  Rampa hipsométrica (m s.n.m.)
+                </div>
+                <div
+                  className="w-44 h-2.5 rounded-xs border border-slate-400/70"
+                  style={{ background: HYPSOMETRIC_CSS_GRADIENT }}
+                />
+                <div className="flex justify-between text-[9px] font-mono text-slate-600 mt-0.5">
+                  <span>0</span>
+                  <span>1,300</span>
+                  <span>2,600</span>
+                  <span>4,000+</span>
+                </div>
+              </div>
+            )
           )
         )}
 

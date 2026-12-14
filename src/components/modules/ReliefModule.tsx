@@ -29,10 +29,13 @@ import {
 } from 'lucide-react';
 import type { Coordinates, OpenBasemapId } from '../../types';
 import type {
+  AnalysisResolutionZoom,
   ElevationSourceType,
   PointMorphometryResult,
+  ProfileAnalysisMode,
   ProfileSamplePoint,
   ReliefStatusFeedback,
+  RoughnessVariant,
   SurfaceAnalysisResult,
   SurfaceGeometrySelection,
   Terrain3DConfig,
@@ -43,6 +46,7 @@ import type {
   TerrainPaletteId,
   TerrainSourceMetadata,
   TopographicProfileResult,
+  TpiWindowRadius,
 } from '../../types/terrain';
 import type { ExportPngDpi, MapViewportSnapshot } from '../../utils/exportMapPng';
 import type { LocalDemDataset } from '../../utils/terrain/geotiffLoader';
@@ -93,6 +97,12 @@ interface ReliefModuleProps {
   layerConfig: TerrainLayerConfig;
   onLayerConfigChange: (patch: Partial<TerrainLayerConfig>) => void;
   onSelectLayer: (layerId: TerrainLayerId) => void;
+  analysisZoom: AnalysisResolutionZoom;
+  onAnalysisZoomChange: (zoom: AnalysisResolutionZoom) => void;
+  profileMode: ProfileAnalysisMode;
+  onProfileModeChange: (mode: ProfileAnalysisMode) => void;
+  profileIntervalM: number | null;
+  onProfileIntervalMChange: (intervalM: number | null) => void;
   viewMode: TerrainMapViewMode;
   onViewModeChange: (mode: TerrainMapViewMode) => void;
   terrain3DConfig: Terrain3DConfig;
@@ -110,12 +120,14 @@ interface ReliefModuleProps {
   surfaceResult: SurfaceAnalysisResult | null;
   isAnalyzingSurface: boolean;
   surfaceProgress: number;
+  onRerunSurface: () => void;
   onCancelSurface: () => void;
   onClearSurface: () => void;
   profileVertices: Coordinates[];
   profileResult: TopographicProfileResult | null;
   isComputingProfile: boolean;
   profileProgress: number;
+  onRerunProfile: () => void;
   onCancelProfile: () => void;
   onClearProfile: () => void;
   onHoverProfileSample: (sample: ProfileSamplePoint | null) => void;
@@ -145,6 +157,12 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
   layerConfig,
   onLayerConfigChange,
   onSelectLayer,
+  analysisZoom,
+  onAnalysisZoomChange,
+  profileMode,
+  onProfileModeChange,
+  profileIntervalM,
+  onProfileIntervalMChange,
   viewMode,
   onViewModeChange,
   terrain3DConfig,
@@ -162,12 +180,14 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
   surfaceResult,
   isAnalyzingSurface,
   surfaceProgress,
+  onRerunSurface,
   onCancelSurface,
   onClearSurface,
   profileVertices,
   profileResult,
   isComputingProfile,
   profileProgress,
+  onRerunProfile,
   onCancelProfile,
   onClearProfile,
   onHoverProfileSample,
@@ -261,12 +281,14 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
     }
   };
 
-  const handleExportSurfaceGeoTiff = async () => {
+  const handleExportSurfaceGeoTiff = async (reprojectToWgs84 = false) => {
     if (!surfaceResult?.rasterSnapshot) return;
     setIsExportingGeoTiff(true);
     setExportError(null);
     try {
-      await exportSurfaceRasterToGeoTiff(surfaceResult.rasterSnapshot);
+      await exportSurfaceRasterToGeoTiff(surfaceResult.rasterSnapshot, {
+        reprojectToWgs84,
+      });
     } catch (err) {
       setExportError(
         err instanceof Error
@@ -662,6 +684,48 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                 </div>
               )}
 
+              {/* Selector de resolución de análisis (desacoplado del zoom de visualización) */}
+              {sourceType === 'aws-terrarium' && (
+                <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="relief-analysis-zoom-select"
+                      className="text-[11px] font-bold text-slate-700 uppercase tracking-wide"
+                    >
+                      Resolución de análisis morfométrico
+                    </label>
+                    <span className="text-[10px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5">
+                      Independiente del zoom del mapa
+                    </span>
+                  </div>
+                  <select
+                    id="relief-analysis-zoom-select"
+                    value={String(analysisZoom)}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      onAnalysisZoomChange(
+                        raw === 'auto'
+                          ? 'auto'
+                          : (Number(raw) as AnalysisResolutionZoom)
+                      );
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-800"
+                  >
+                    <option value="auto">
+                      Automática (z12 puntual · adaptativa al área en superficies y perfiles)
+                    </option>
+                    <option value="11">Nivel z11 (~76 m en el ecuador · menor detalle)</option>
+                    <option value="12">Nivel z12 (~38 m en el ecuador · estándar regional)</option>
+                    <option value="13">Nivel z13 (~19 m en el ecuador · detalle medio)</option>
+                    <option value="14">Nivel z14 (~9.5 m en el ecuador · alto detalle)</option>
+                    <option value="15">Nivel z15 (~4.8 m en el ecuador · máximo disponible)</option>
+                  </select>
+                  <p className="text-[10.5px] text-slate-500 leading-relaxed">
+                    El acercamiento o alejamiento del visor no modifica la resolución de cálculo. En MDE globales (~30 m nativos), elegir z14–z15 remuestrea la tesela sin aumentar el detalle físico del sensor original.
+                  </p>
+                </div>
+              )}
+
               {/* Ficha técnica de la fuente activa */}
               <div className="pt-2 border-t border-slate-200">
                 <h4 className="text-[11px] font-bold text-slate-700 uppercase tracking-wide mb-2">
@@ -675,11 +739,19 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                     </dd>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <dt className="text-slate-500">Resolución espacial:</dt>
+                    <dt className="text-slate-500">Resolución nativa:</dt>
                     <dd className="font-mono text-slate-900 text-right">
                       {sourceMetadata.nativeResolutionText}
                     </dd>
                   </div>
+                  {sourceMetadata.effectiveSamplingText && (
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Muestreo efectivo:</dt>
+                      <dd className="font-mono text-emerald-800 text-right">
+                        {sourceMetadata.effectiveSamplingText}
+                      </dd>
+                    </div>
+                  )}
                   <div className="flex justify-between gap-2">
                     <dt className="text-slate-500">Extensión (WGS84):</dt>
                     <dd className="font-mono tabular-nums text-slate-800 text-right">
@@ -708,7 +780,8 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                   </div>
                 </dl>
                 <p className="mt-2.5 text-[10.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md p-2 leading-relaxed">
-                  <strong>Exactitud vertical:</strong> {sourceMetadata.verticalAccuracyNote}
+                  <strong>Exactitud vertical (≠ resolución horizontal):</strong>{' '}
+                  {sourceMetadata.verticalAccuracyNote}
                 </p>
               </div>
             </div>
@@ -943,6 +1016,82 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                           className="w-full accent-slate-700"
                         />
                       </div>
+                    </div>
+                  )}
+
+                  {/* Variantes de Rugosidad (TRI de Riley vs Rugosidad RMS) */}
+                  {layerConfig.activeLayer === 'tri' && (
+                    <div className="bg-slate-50 rounded-lg border border-slate-200 p-3 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-700">
+                          Variante del índice de rugosidad (ventana 3×3)
+                        </span>
+                        <div className="flex rounded-md bg-slate-200/80 p-0.5 text-[11px] font-medium">
+                          {(
+                            [
+                              { id: 'tri_riley', label: 'TRI de Riley (1999)' },
+                              { id: 'tri_rms', label: 'Rugosidad RMS' },
+                            ] as { id: RoughnessVariant; label: string }[]
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                onLayerConfigChange({ roughnessVariant: opt.id })
+                              }
+                              className={`px-2.5 py-0.5 rounded ${
+                                layerConfig.roughnessVariant === opt.id
+                                  ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <p className="text-[10.5px] text-slate-600 font-mono">
+                        {layerConfig.roughnessVariant === 'tri_riley'
+                          ? 'TRI_Riley = √[Σ(z_i − z_c)²] sobre los 8 vecinos (equivalente a gdaldem TRI -alg Riley).'
+                          : 'RMS = √[(1/n) · Σ(z_i − z_c)²] = TRI_Riley / √8 cuando la ventana 3×3 está completa.'}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Opciones de TPI multiescala */}
+                  {layerConfig.activeLayer === 'tpi' && (
+                    <div className="bg-slate-50 rounded-lg border border-slate-200 p-3 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-700">
+                          Escala de vecindad TPI (Weiss, 2001)
+                        </span>
+                        <div className="flex flex-wrap rounded-md bg-slate-200/80 p-0.5 text-[11px] font-medium gap-0.5">
+                          {([1, 2, 3, 5, 10] as TpiWindowRadius[]).map((r) => (
+                            <button
+                              key={r}
+                              type="button"
+                              onClick={() =>
+                                onLayerConfigChange({ tpiRadiusCells: r })
+                              }
+                              className={`px-2 py-0.5 rounded font-mono ${
+                                layerConfig.tpiRadiusCells === r
+                                  ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              {2 * r + 1}×{2 * r + 1} (r={r})
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <p className="text-[10.5px] text-slate-600">
+                        TPI = z_c − z̄(r) en ventana cuadrada de{' '}
+                        <strong>
+                          {2 * layerConfig.tpiRadiusCells + 1}×
+                          {2 * layerConfig.tpiRadiusCells + 1}
+                        </strong>{' '}
+                        celdas (radios pequeños detectan microformas; radios de 5–10 celdas detectan crestas y valles amplios).
+                      </p>
                     </div>
                   )}
 
@@ -1469,19 +1618,34 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
 
                 <div className="rounded-lg border border-slate-200 p-3">
                   <div className="text-[11px] font-semibold text-slate-500">
-                    Rugosidad (TRI)
+                    Rugosidad (TRI Riley / RMS)
                   </div>
                   <div className="text-xl font-bold font-mono tabular-nums text-slate-900 mt-1">
-                    {fmt(pointResult.tri, 2, ' m')}
+                    {fmt(pointResult.triRiley ?? pointResult.tri, 2, ' m')}
+                    <span className="text-xs font-normal text-slate-500 ml-1">
+                      Riley
+                    </span>
                   </div>
-                  <div className="text-[11px] text-slate-600 mt-0.5">
+                  <div className="text-[11px] font-mono text-slate-700 mt-0.5">
+                    RMS: {fmt(pointResult.triRms, 2, ' m')}
+                  </div>
+                  <div className="text-[10.5px] text-slate-600 mt-0.5">
                     {pointResult.triClass}
                   </div>
                 </div>
 
                 <div className="rounded-lg border border-slate-200 p-3 sm:col-span-2">
-                  <div className="text-[11px] font-semibold text-slate-500">
-                    Posición Topográfica (TPI)
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[11px] font-semibold text-slate-500">
+                      Posición Topográfica (TPI multiescala)
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-600 bg-slate-100 rounded px-1.5 py-0.5">
+                      Ventana {2 * (pointResult.tpiRadiusCells ?? 1) + 1}×
+                      {2 * (pointResult.tpiRadiusCells ?? 1) + 1}
+                      {pointResult.tpiWindowMeters
+                        ? ` (~${Math.round(pointResult.tpiWindowMeters)} m)`
+                        : ''}
+                    </span>
                   </div>
                   <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-1">
                     {pointResult.tpi !== null
@@ -1495,7 +1659,7 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
 
                 <div className="rounded-lg border border-slate-200 p-3 sm:col-span-2">
                   <div className="text-[11px] font-semibold text-slate-500">
-                    Curvaturas (100/m) — Zevenbergen &amp; Thorne
+                    Curvaturas (100/m) — Zevenbergen &amp; Thorne (1987)
                   </div>
                   <div className="flex flex-wrap gap-4 font-mono tabular-nums text-xs text-slate-900 mt-1">
                     <span>
@@ -1514,16 +1678,52 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                 </div>
               </div>
 
-              <div className="text-[11px] text-slate-500 border-t border-slate-100 pt-2.5 flex flex-wrap justify-between gap-2">
-                <span>
-                  Fuente: <strong className="text-slate-700">{pointResult.sourceName}</strong> ·{' '}
-                  {pointResult.crsLabel} · Resolución:{' '}
-                  <strong className="font-mono text-slate-700">
-                    {pointResult.spatialResolutionM
-                      ? `~${pointResult.spatialResolutionM.toFixed(1)} m/píxel`
-                      : 'N/D'}
-                  </strong>
-                </span>
+              {/* Completitud de ventana 3x3 y separación resolución nativa vs efectiva vs exactitud */}
+              <div className="text-[11px] text-slate-600 border-t border-slate-100 pt-2.5 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Fuente: <strong className="text-slate-800">{pointResult.sourceName}</strong> ·{' '}
+                    <span className="font-mono">{pointResult.crsLabel}</span>
+                  </span>
+                  <span
+                    className={`font-mono px-2 py-0.5 rounded border text-[10.5px] ${
+                      pointResult.windowCompleteness === 'complete_3x3'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                    }`}
+                  >
+                    {pointResult.windowCompleteness === 'complete_3x3'
+                      ? `Ventana completa 3×3 (${pointResult.validNeighborsCount ?? 8}/8 vecinos)`
+                      : pointResult.windowCompleteness === 'partial_edge'
+                        ? `Diferencias parciales en borde (${pointResult.validNeighborsCount ?? 0}/8 vecinos)`
+                        : 'Sin vecinos válidos'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10.5px] text-slate-500">
+                  <span>
+                    Resolución nativa:{' '}
+                    <strong className="font-mono text-slate-700">
+                      {pointResult.nativeResolutionLabel || sourceMetadata.nativeResolutionText}
+                    </strong>
+                  </span>
+                  <span>
+                    Muestreo efectivo:{' '}
+                    <strong className="font-mono text-slate-700">
+                      {pointResult.spatialResolutionM
+                        ? `~${pointResult.spatialResolutionM.toFixed(1)} m/píxel`
+                        : 'N/D'}
+                      {pointResult.analysisZoomUsed !== undefined
+                        ? ` (z${pointResult.analysisZoomUsed})`
+                        : ''}
+                    </strong>
+                  </span>
+                  <span>
+                    Exactitud vertical:{' '}
+                    <strong className="text-slate-700">
+                      {pointResult.verticalAccuracyNote || sourceMetadata.verticalAccuracyNote}
+                    </strong>
+                  </span>
+                </div>
               </div>
             </>
           )}
@@ -1542,19 +1742,33 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                   Delimitación del Área de Estudio
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Delimita sobre el mapa mediante círculo, rectángulo, polígono libre o importa un archivo GeoJSON/KML. Límite operativo: {MAX_SURFACE_AREA_KM2.toLocaleString('es-MX')} km².
+                  Delimita sobre el mapa mediante círculo geodésico (elipsoide WGS84), rectángulo, polígono libre o importa GeoJSON/KML (preserva anillos interiores/huecos y evita doble conteo de áreas superpuestas). Límite operativo: {MAX_SURFACE_AREA_KM2.toLocaleString('es-MX')} km².
                 </p>
               </div>
-              {surfaceSelection && (
-                <button
-                  type="button"
-                  onClick={onClearSurface}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center gap-1"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Limpiar área</span>
-                </button>
-              )}
+              <div className="flex items-center gap-2">
+                {surfaceSelection && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={onRerunSurface}
+                      disabled={isAnalyzingSurface}
+                      className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold flex items-center gap-1"
+                      title="Recalcular con la resolución de análisis, variante TRI y escala TPI activas"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Recalcular</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onClearSurface}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Limpiar área</span>
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -1704,12 +1918,19 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                       {surfaceResult.geometryLabel}
                     </h4>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      {surfaceResult.sourceName} · Resolución efectiva: ~
+                      {surfaceResult.sourceName} · CRS cálculo:{' '}
+                      <span className="font-mono text-slate-700">
+                        {surfaceResult.crsCode || 'EPSG:3857'}
+                      </span>{' '}
+                      · Muestreo efectivo: ~
                       {surfaceResult.cellSizeMeters.toFixed(1)} m/píxel · Píxeles válidos:{' '}
                       <span className="font-mono tabular-nums">
                         {surfaceResult.validPixels.toLocaleString('es-MX')}
                       </span>{' '}
-                      (NoData excluidos: {surfaceResult.noDataPixels})
+                      (NoData excluidos: {surfaceResult.noDataPixels.toLocaleString('es-MX')})
+                      {surfaceResult.holeCount && surfaceResult.holeCount > 0
+                        ? ` · ${surfaceResult.holeCount} hueco(s) excluido(s)`
+                        : ''}
                     </p>
                   </div>
 
@@ -1738,20 +1959,36 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                       <span>{isExportingSurfacePdf ? 'Generando PDF...' : 'PDF Completo'}</span>
                     </button>
                     {surfaceResult.rasterSnapshot && (
-                      <button
-                        type="button"
-                        disabled={isExportingGeoTiff}
-                        onClick={() => void handleExportSurfaceGeoTiff()}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center gap-1"
-                        title="Descargar ráster calculado en formato GeoTIFF Float32 (EPSG:4326)"
-                      >
-                        {isExportingGeoTiff ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Download className="w-3.5 h-3.5 text-emerald-600" />
+                      <>
+                        <button
+                          type="button"
+                          disabled={isExportingGeoTiff}
+                          onClick={() => void handleExportSurfaceGeoTiff(false)}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center gap-1"
+                          title={`Descargar ráster Float32 en su CRS nativo (${surfaceResult.rasterSnapshot.crsCode || 'EPSG:3857'}) sin deformación`}
+                        >
+                          {isExportingGeoTiff ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5 text-emerald-600" />
+                          )}
+                          <span>
+                            GeoTIFF ({surfaceResult.rasterSnapshot.crsCode || 'Nativo'})
+                          </span>
+                        </button>
+                        {surfaceResult.rasterSnapshot.crsCode === 'EPSG:3857' && (
+                          <button
+                            type="button"
+                            disabled={isExportingGeoTiff}
+                            onClick={() => void handleExportSurfaceGeoTiff(true)}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center gap-1"
+                            title="Reproyectar y remuestrear efectivamente a EPSG:4326 (WGS84 geográfico) antes de exportar GeoTIFF"
+                          >
+                            <Download className="w-3.5 h-3.5 text-sky-600" />
+                            <span>GeoTIFF (WGS84)</span>
+                          </button>
                         )}
-                        <span>GeoTIFF</span>
-                      </button>
+                      </>
                     )}
                     {surfaceResult.geoJsonFeature && (
                       <button
@@ -1771,19 +2008,62 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                   </div>
                 </div>
 
-                {/* KPIs resumidos */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
-                  <div className="rounded-lg border border-slate-200 p-2.5 bg-slate-50/70">
+                {/* Desglose de superficies y cobertura válida */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs bg-emerald-50/40 border border-emerald-200/70 rounded-lg p-2.5">
+                  <div>
                     <div className="text-[10px] text-slate-500 uppercase font-semibold">
-                      Superficie
+                      Superficie geométrica (unión)
                     </div>
                     <div className="font-mono tabular-nums font-bold text-slate-900 mt-0.5">
-                      {surfaceResult.areaKm2.toFixed(2)} km²
+                      {surfaceResult.areaKm2.toFixed(3)} km²
                     </div>
                     <div className="text-[10px] font-mono text-slate-500">
                       {surfaceResult.areaHa.toFixed(1)} ha
+                      {surfaceResult.polygonCount && surfaceResult.polygonCount > 1
+                        ? ` · ${surfaceResult.polygonCount} políg.`
+                        : ''}
                     </div>
                   </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500 uppercase font-semibold">
+                      Con cobertura ráster
+                    </div>
+                    <div className="font-mono tabular-nums font-bold text-slate-900 mt-0.5">
+                      {fmt(surfaceResult.rasterCoveredAreaKm2, 3, ' km²')}
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-500">
+                      {surfaceResult.rasterCoveredPixels !== undefined
+                        ? `${surfaceResult.rasterCoveredPixels.toLocaleString('es-MX')} px`
+                        : '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500 uppercase font-semibold">
+                      Con datos válidos (sin NoData)
+                    </div>
+                    <div className="font-mono tabular-nums font-bold text-emerald-800 mt-0.5">
+                      {fmt(surfaceResult.validDataAreaKm2, 3, ' km²')}
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-500">
+                      {surfaceResult.validPixels.toLocaleString('es-MX')} px válidos
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500 uppercase font-semibold">
+                      Cobertura válida / Ventanas 3×3
+                    </div>
+                    <div className="font-mono tabular-nums font-bold text-emerald-700 mt-0.5">
+                      {fmt(surfaceResult.validCoveragePercent, 1, '%')}
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-500">
+                      3×3 compl.: {(surfaceResult.completeWindowPixels ?? 0).toLocaleString('es-MX')} · bordes:{' '}
+                      {(surfaceResult.partialEdgePixels ?? 0).toLocaleString('es-MX')}
+                    </div>
+                  </div>
+                </div>
+
+                {/* KPIs resumidos */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
                   <div className="rounded-lg border border-slate-200 p-2.5 bg-slate-50/70">
                     <div className="text-[10px] text-slate-500 uppercase font-semibold">
                       Altitud Media
@@ -1821,13 +2101,24 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                   </div>
                   <div className="rounded-lg border border-slate-200 p-2.5 bg-slate-50/70">
                     <div className="text-[10px] text-slate-500 uppercase font-semibold">
-                      Rugosidad TRI
+                      TRI Riley (1999)
                     </div>
                     <div className="font-mono tabular-nums font-bold text-slate-900 mt-0.5">
-                      {fmt(surfaceResult.triStats?.mean, 2, ' m')}
+                      {fmt((surfaceResult.triRileyStats ?? surfaceResult.triStats)?.mean, 2, ' m')}
                     </div>
                     <div className="text-[10px] font-mono text-slate-500">
-                      máx {fmt(surfaceResult.triStats?.max, 1, ' m')}
+                      RMS: {fmt(surfaceResult.triRmsStats?.mean, 2, ' m')}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 p-2.5 bg-slate-50/70">
+                    <div className="text-[10px] text-slate-500 uppercase font-semibold">
+                      TPI (r={surfaceResult.tpiRadiusCells ?? 1})
+                    </div>
+                    <div className="font-mono tabular-nums font-bold text-slate-900 mt-0.5">
+                      {fmt(surfaceResult.tpiStats?.mean, 2, ' m')}
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-500">
+                      ±{fmt(surfaceResult.tpiStats?.stdDev, 2, ' m')}
                     </div>
                   </div>
                   <div className="rounded-lg border border-slate-200 p-2.5 bg-slate-50/70">
@@ -1878,6 +2169,18 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                   <span>Trazar trayectoria en mapa</span>
                 </button>
 
+                {profileVertices.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={onRerunProfile}
+                    disabled={isComputingProfile}
+                    className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold flex items-center gap-1"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Recalcular</span>
+                  </button>
+                )}
+
                 {profileVertices.length > 0 && (
                   <button
                     type="button"
@@ -1888,6 +2191,81 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                     <span>Limpiar</span>
                   </button>
                 )}
+              </div>
+            </div>
+
+            {/* Controles de modalidad (Rápido / Detallado) e intervalo de muestreo (m) */}
+            <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="text-slate-600 font-medium">Modalidad:</span>
+                <div className="flex rounded-md bg-slate-100 border border-slate-200 p-0.5 text-[11px] font-medium">
+                  {(
+                    [
+                      { id: 'fast', label: 'Rápido (≤ 250 mtr.)' },
+                      { id: 'detailed', label: 'Detallado (≤ 1200 mtr.)' },
+                    ] as { id: ProfileAnalysisMode; label: string }[]
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onProfileModeChange(opt.id)}
+                      className={`px-2.5 py-0.5 rounded transition ${
+                        profileMode === opt.id
+                          ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-slate-600 font-medium">Intervalo (m):</span>
+                <button
+                  type="button"
+                  onClick={() => onProfileIntervalMChange(null)}
+                  className={`px-2 py-1 rounded border text-[11px] font-medium ${
+                    profileIntervalM === null
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Automático
+                </button>
+                {[10, 25, 50, 100, 250, 500].map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => onProfileIntervalMChange(m)}
+                    className={`px-2 py-1 rounded border text-[11px] font-mono ${
+                      profileIntervalM === m
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {m} m
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min={1}
+                  max={5000}
+                  step={5}
+                  placeholder="Custom m"
+                  value={profileIntervalM ?? ''}
+                  onChange={(e) => {
+                    const v = e.target.value.trim();
+                    if (!v) {
+                      onProfileIntervalMChange(null);
+                    } else {
+                      const n = Number(v);
+                      if (Number.isFinite(n) && n > 0) onProfileIntervalMChange(n);
+                    }
+                  }}
+                  className="w-20 px-2 py-1 rounded border border-slate-300 font-mono text-[11px]"
+                />
               </div>
             </div>
 
@@ -1930,12 +2308,21 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
               {/* KPIs + barra de exportación */}
               <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                  <span className="text-[11px] text-slate-500">
-                    {profileResult.sourceName} · Resolución ~
-                    {profileResult.cellSizeMeters.toFixed(1)} m/píxel ·{' '}
-                    {profileResult.validSamplesCount} muestras válidas (
-                    {profileResult.noDataSamplesCount} NoData)
-                  </span>
+                  <div className="text-[11px] text-slate-500 space-y-0.5">
+                    <div>
+                      {profileResult.sourceName} · Muestreo efectivo ~
+                      {profileResult.cellSizeMeters.toFixed(1)} m/píxel · Modalidad:{' '}
+                      <strong className="text-slate-700">
+                        {profileResult.analysisMode === 'detailed' ? 'Detallado' : 'Rápido'}
+                      </strong>
+                    </div>
+                    <div className="font-mono text-[10.5px] text-slate-600">
+                      Muestras reales: {profileResult.totalSamplesCount ?? profileResult.samples.length}{' '}
+                      ({profileResult.validSamplesCount} válidas · {profileResult.noDataSamplesCount} NoData) ·
+                      Separación real: ~
+                      {(profileResult.actualSpacingM ?? 0).toFixed(1)} m
+                    </div>
+                  </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
@@ -1979,6 +2366,20 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                   </div>
                 </div>
 
+                {profileResult.missingElevationHorizontalM !== undefined &&
+                  profileResult.missingElevationHorizontalM > 0 && (
+                    <div className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 flex items-start gap-2">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Segmentos con información altimétrica faltante:</strong>{' '}
+                        {profileResult.missingElevationHorizontalM >= 1000
+                          ? `${(profileResult.missingElevationHorizontalM / 1000).toFixed(2)} km`
+                          : `${Math.round(profileResult.missingElevationHorizontalM)} m`}{' '}
+                        ({profileResult.missingElevationSegmentsCount ?? 0} subtramo(s) con NoData) se excluyen del cálculo de distancia 3D para no mezclar longitudes planas con 3D.
+                      </span>
+                    </div>
+                  )}
+
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
                   <div className="rounded-lg border border-slate-200 p-2.5 bg-slate-50/70">
                     <div className="text-[10px] text-slate-500 uppercase font-semibold">
@@ -1989,15 +2390,22 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                         ? `${(profileResult.totalHorizontalM / 1000).toFixed(2)} km`
                         : `${Math.round(profileResult.totalHorizontalM)} m`}
                     </div>
+                    <div className="text-[10px] font-mono text-slate-500">
+                      WGS84 geodésica
+                    </div>
                   </div>
                   <div className="rounded-lg border border-slate-200 p-2.5 bg-slate-50/70">
                     <div className="text-[10px] text-slate-500 uppercase font-semibold">
-                      Dist. Real 3D
+                      Dist. 3D (con datos)
                     </div>
                     <div className="font-mono tabular-nums font-bold text-slate-900 mt-0.5">
                       {profileResult.total3DM >= 1000
                         ? `${(profileResult.total3DM / 1000).toFixed(2)} km`
                         : `${Math.round(profileResult.total3DM)} m`}
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-500">
+                      Sin datos:{' '}
+                      {Math.round(profileResult.missingElevationHorizontalM ?? 0)} m
                     </div>
                   </div>
                   <div className="rounded-lg border border-slate-200 p-2.5 bg-slate-50/70">
@@ -2056,7 +2464,8 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                         <th className="px-3 py-2">Tramo</th>
                         <th className="px-3 py-2 text-right">Desde – Hasta</th>
                         <th className="px-3 py-2 text-right">Long. Horiz.</th>
-                        <th className="px-3 py-2 text-right">Long. 3D</th>
+                        <th className="px-3 py-2 text-right">Long. 3D (válida)</th>
+                        <th className="px-3 py-2 text-right">Sin cota (2D)</th>
                         <th className="px-3 py-2 text-right">Desnivel (ΔZ)</th>
                         <th className="px-3 py-2 text-right">Pendiente</th>
                         <th className="px-3 py-2">Tendencia</th>
@@ -2076,7 +2485,20 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                             {Math.round(seg.horizontalLengthM)} m
                           </td>
                           <td className="px-3 py-2 text-right text-slate-800">
-                            {Math.round(seg.surfaceLength3DM)} m
+                            {seg.surfaceLength3DM !== null
+                              ? `${Math.round(seg.surfaceLength3DM)} m`
+                              : 'N/D'}
+                          </td>
+                          <td
+                            className={`px-3 py-2 text-right ${
+                              (seg.missingElevationHorizontalM ?? 0) > 0
+                                ? 'text-amber-700 font-semibold'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {(seg.missingElevationHorizontalM ?? 0) > 0
+                              ? `${Math.round(seg.missingElevationHorizontalM!)} m`
+                              : '0 m'}
                           </td>
                           <td
                             className={`px-3 py-2 text-right font-semibold ${
@@ -2122,33 +2544,33 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
             <ul className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11.5px] leading-relaxed">
               <li className="p-3 rounded-lg bg-slate-50 border border-slate-200">
                 <strong className="text-slate-900 block mb-0.5">
-                  Distancias horizontales reales en metros
+                  Resolución de análisis desacoplada y CRS proyectado nativo
                 </strong>
-                Todas las derivadas espaciales (pendiente, orientación, sombreado y curvaturas) emplean el espaciado real en metros por fila según la latitud (Web Mercator corregido por cos φ o CRS proyectado/geográfico del GeoTIFF). Nunca se calculan gradientes directamente sobre diferencias de grados decimales.
+                La resolución de cálculo se configura de forma independiente al zoom del visor. Para GeoTIFFs proyectados (p. ej., UTM), el análisis de superficies conserva la malla proyectada nativa en metros reales sin reproyectar previamente a WGS84; en exportación GeoTIFF se conservan las claves EPSG reales (p. ej., EPSG:3857 o UTM) con opción explícita de reproyección efectiva a EPSG:4326.
               </li>
               <li className="p-3 rounded-lg bg-slate-50 border border-slate-200">
                 <strong className="text-slate-900 block mb-0.5">
-                  Continuidad sin costuras entre teselas
+                  Geodesia WGS84, anillos interiores y unión sin doble conteo
                 </strong>
-                Cada tesela Terrarium de 256×256 píxeles se ensambla con un halo de 1 píxel procedente de las 8 teselas adyacentes (matriz de 258×258), evitando discontinuidades artificiales en los bordes al aplicar ventanas 3×3.
+                Los círculos se construyen mediante geodesia sobre el elipsoide WGS84 (Vincenty directo). GeoJSON y KML preservan huecos interiores y las áreas de polígonos superpuestos se calculan como unión efectiva diferenciando superficie geométrica, superficie con cobertura ráster y superficie con datos válidos (% de cobertura válida).
               </li>
               <li className="p-3 rounded-lg bg-slate-50 border border-slate-200">
                 <strong className="text-slate-900 block mb-0.5">
-                  Exclusión estricta de NoData
+                  Ventanas 3×3 completas vs diferencias parciales y exclusión de NoData
                 </strong>
-                Los valores marcados como GDAL_NODATA, transparentes o fuera de rango físico se codifican como NaN y se excluyen de estadísticas, perfiles y derivadas 3×3. Jamás se inventan valores donde faltan datos.
+                Los valores GDAL_NODATA o transparentes se codifican como NaN y nunca se sustituyen por cero. Cada cálculo reporta si proviene de una ventana completa de 3×3 (8/8 vecinos) o de diferencias parciales en borde. En perfiles topográficos, los tramos con altitud faltante se separan explícitamente de la distancia 3D calculada.
               </li>
               <li className="p-3 rounded-lg bg-slate-50 border border-slate-200">
                 <strong className="text-slate-900 block mb-0.5">
-                  Resolución espacial ≠ Exactitud vertical y aislamiento 3D
+                  Resolución nativa ≠ Muestreo efectivo ≠ Exactitud vertical
                 </strong>
-                El tamaño de píxel expresa el muestreo horizontal, no el error altimétrico (RMSEz). La exageración vertical del visor 3D (0.5×–3.0×) es exclusivamente gráfica y nunca interviene en los cálculos morfométricos.
+                Se distinguen expresamente la resolución nativa del sensor, la resolución efectiva de muestreo y el error vertical (RMSEz). La exageración vertical del visor 3D (0.5×–3.0×) es exclusivamente gráfica y nunca interviene en los cálculos morfométricos.
               </li>
               <li className="p-3 rounded-lg bg-slate-50 border border-slate-200 md:col-span-2">
                 <strong className="text-slate-900 block mb-0.5">
-                  Procesamiento asíncrono y límites operativos en navegador
+                  Procesamiento asíncrono, variantes de rugosidad/TPI y límites operativos
                 </strong>
-                El renderizado temático, análisis de superficies y perfiles se ejecutan en Web Workers dedicados con transferencia de memoria sin copia y soporte de cancelación inmediata. Los límites operativos protegen la memoria del navegador: hasta {MAX_SURFACE_AREA_KM2.toLocaleString('es-MX')} km² y {MAX_SURFACE_PIXELS.toLocaleString('es-MX')} píxeles por análisis de superficie, y remuestreo controlado a 4 MP para GeoTIFFs muy extensos.
+                Se ofrecen dos variantes explícitas de rugosidad (TRI de Riley 1999 y rugosidad RMS) y TPI multiescala (radios 1 a 10 celdas). Los cálculos se ejecutan en Web Workers con cancelación inmediata y límites de seguridad ({MAX_SURFACE_AREA_KM2.toLocaleString('es-MX')} km² y {MAX_SURFACE_PIXELS.toLocaleString('es-MX')} píxeles).
               </li>
             </ul>
           </div>

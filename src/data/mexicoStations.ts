@@ -1,29 +1,55 @@
-export interface MexicanClimateStation {
-  id: string; // Clave oficial SMN (Servicio Meteorológico Nacional)
+import { StationProvenanceStatus } from '../types';
+
+export interface MexicanClimateStationRaw {
+  id: string; // Clave de estación de referencia en catálogo interno
   name: string;
   state: string;
   municipality: string;
   lat: number;
   lng: number;
   elevationMeters: number;
-  officialFormula: string; // Clave Enriqueta García oficial (CONABIO/INEGI)
+  officialFormula: string; // Clave Enriqueta García de referencia en catálogo interno
   officialClimateName: string;
-  annualMeanTemp: number; // °C (Normal 1981-2010 / 1991-2020)
-  annualPrecipitation: number; // mm
-  ptQuotient: number; // Cociente P/T oficial
+  annualMeanTemp: number; // °C (valor compilado en catálogo interno)
+  annualPrecipitation: number; // mm (valor compilado en catálogo interno)
+  ptQuotient: number; // Cociente P/T de referencia
   winterRainPercentage: number; // %
   thermalOscillation: number; // °C
   notes: string;
   sourceAgency: string;
+  documentaryReference?: string;
+  climatologicalPeriod?: string;
+  sourceUrl?: string | null;
+  consultedDate?: string | null;
+  provenanceStatus?: StationProvenanceStatus;
 }
 
+export interface MexicanClimateStation extends MexicanClimateStationRaw {
+  catalogOrigin: 'internal_reference_catalog';
+  documentaryReference: string;
+  climatologicalPeriod: string;
+  sourceUrl: string | null;
+  consultedDate: string | null;
+  provenanceStatus: StationProvenanceStatus;
+}
+
+export const INTERNAL_STATION_CATALOG_NOTICE =
+  'Catálogo interno de referencia incluido en el código fuente de la aplicación. Los registros no provienen de una consulta en vivo al SMN/CONAGUA ni constituyen datos certificados; requieren verificación documental directa por estación para dictámenes oficiales.';
+
+const DEFAULT_DOCUMENTARY_REFERENCE =
+  'Compilación interna de referencia (sin cotejo automatizado en vivo; verificar contra Normales Climatológicas SMN/CONAGUA y carta de climas CONABIO/INEGI)';
+const DEFAULT_CLIMATOLOGICAL_PERIOD =
+  'No especificado por estación en el catálogo interno (referencia histórica compilada)';
+
 /**
- * Catálogo certificado de estaciones climatológicas de referencia del
- * Servicio Meteorológico Nacional (SMN), Comisión Nacional para el Conocimiento
- * y Uso de la Biodiversidad (CONABIO) e Instituto de Geografía de la UNAM
- * para las 32 entidades federativas de la República Mexicana.
+ * Catálogo interno de estaciones climatológicas de referencia para comparación
+ * orientativa en territorio mexicano.
+ *
+ * NOTA DE TRAZABILIDAD:
+ * Estos valores son una compilación interna embebida en la aplicación y NO deben
+ * presentarse como registros certificados ni descargados en tiempo real del SMN.
  */
-export const MEXICAN_CLIMATE_STATIONS: MexicanClimateStation[] = [
+const RAW_MEXICAN_CLIMATE_STATIONS: MexicanClimateStationRaw[] = [
   // 1. CIUDAD DE MÉXICO
   {
     id: '09029',
@@ -970,3 +996,15 @@ export const MEXICAN_CLIMATE_STATIONS: MexicanClimateStation[] = [
     sourceAgency: 'SMN / CONABIO / INEGI',
   },
 ];
+
+export const MEXICAN_CLIMATE_STATIONS: MexicanClimateStation[] = RAW_MEXICAN_CLIMATE_STATIONS.map(
+  (station) => ({
+    ...station,
+    catalogOrigin: 'internal_reference_catalog',
+    documentaryReference: station.documentaryReference ?? DEFAULT_DOCUMENTARY_REFERENCE,
+    climatologicalPeriod: station.climatologicalPeriod ?? DEFAULT_CLIMATOLOGICAL_PERIOD,
+    sourceUrl: station.sourceUrl ?? null,
+    consultedDate: station.consultedDate ?? null,
+    provenanceStatus: station.provenanceStatus ?? 'unverified_internal_reference',
+  })
+);

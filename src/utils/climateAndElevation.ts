@@ -1,5 +1,7 @@
 import {
+  ClimateCategoricalMatch,
   ClimateData,
+  ClimateQuantitativeComparison,
   ClimateSourceMetadata,
   DoubleVerificationData,
   ElevationData,
@@ -9,7 +11,11 @@ import {
 } from '../types';
 import { calculateBearing, calculateDistanceKm, getCompassDirection, getQuadrantBearing } from './geo';
 import { classifyEnriquetaGarcia } from './enriquetaGarcia';
-import { MEXICAN_CLIMATE_STATIONS, MexicanClimateStation } from '../data/mexicoStations';
+import {
+  INTERNAL_STATION_CATALOG_NOTICE,
+  MEXICAN_CLIMATE_STATIONS,
+  MexicanClimateStation,
+} from '../data/mexicoStations';
 
 /**
  * Obtiene la elevación en metros sobre el nivel del mar (m.s.n.m.)
@@ -66,7 +72,8 @@ interface RawClimateNormalResult {
   sourceMetadata: ClimateSourceMetadata;
 }
 
-const CLIMATE_CACHE_PREFIX = 'v2_wmo9120_climate_';
+const CLIMATE_CACHE_PREFIX = 'v3_wmo9120_climate_';
+const OPEN_METEO_CLIMATE_MODEL = 'era5_seamless';
 const memoryClimateCache = new Map<string, RawClimateNormalResult>();
 let openMeteoCooldownUntil = 0;
 
@@ -169,6 +176,7 @@ async function fetchOpenMeteoWmoNormal(
       `https://archive-api.open-meteo.com/v1/archive` +
       `?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}` +
       `&start_date=1991-01-01&end_date=2020-12-31` +
+      `&models=${OPEN_METEO_CLIMATE_MODEL}` +
       `&daily=temperature_2m_mean,temperature_2m_max,temperature_2m_min,precipitation_sum,relative_humidity_2m_mean` +
       `&timezone=auto`;
 
@@ -205,7 +213,9 @@ async function fetchOpenMeteoWmoNormal(
       precipSum: 0,
       rhCount: 0,
       rhSum: 0,
-      validYears: new Set<string>(),
+      validYearsTemp: new Set<string>(),
+      validYearsPrecip: new Set<string>(),
+      validYearsHumidity: new Set<string>(),
     }));
 
     for (let i = 0; i < times.length; i++) {
@@ -230,24 +240,33 @@ async function fetchOpenMeteoWmoNormal(
         acc[monthIdx].maxSum += tMax;
         acc[monthIdx].minSum += tMin;
         acc[monthIdx].tCount += 1;
-        acc[monthIdx].validYears.add(yearStr);
+        acc[monthIdx].validYearsTemp.add(yearStr);
       }
 
       if (typeof pVal === 'number' && Number.isFinite(pVal) && pVal >= 0) {
         acc[monthIdx].precipSum += pVal;
         acc[monthIdx].pCount += 1;
+        acc[monthIdx].validYearsPrecip.add(yearStr);
       }
 
       if (typeof rhVal === 'number' && Number.isFinite(rhVal) && rhVal >= 0 && rhVal <= 100) {
         acc[monthIdx].rhSum += rhVal;
         acc[monthIdx].rhCount += 1;
+        acc[monthIdx].validYearsHumidity.add(yearStr);
       }
     }
 
-    // Exigir cobertura mínima de 25 años válidos por mes para garantizar una normal OMM íntegra
+    // Exigir cobertura mínima de 25 años válidos por mes en temperatura y precipitación
     for (let m = 0; m < 12; m++) {
-      if (acc[m].tCount < 600 || acc[m].pCount < 600 || acc[m].validYears.size < 25) {
-        throw new Error(`Cobertura insuficiente en mes ${m + 1} (${acc[m].validYears.size} años válidos)`);
+      if (
+        acc[m].tCount < 600 ||
+        acc[m].pCount < 600 ||
+        acc[m].validYearsTemp.size < 25 ||
+        acc[m].validYearsPrecip.size < 25
+      ) {
+        throw new Error(
+          `Cobertura insuficiente en mes ${m + 1} (T=${acc[m].validYearsTemp.size} años, P=${acc[m].validYearsPrecip.size} años)`
+        );
       }
     }
 
@@ -282,6 +301,10 @@ async function fetchOpenMeteoWmoNormal(
         tempMax: round1(rawMax),
         tempMin: round1(rawMin),
         precipitationMm: round1(rawPrecip),
+        validYearsTemp: m.validYearsTemp.size,
+        validYearsPrecip: m.validYearsPrecip.size,
+        validYearsHumidity: m.validYearsHumidity.size,
+        isTempRangeEstimated: false,
       };
     });
 
@@ -291,7 +314,10 @@ async function fetchOpenMeteoWmoNormal(
         ? Math.round(data.elevation)
         : null;
 
-    const minYears = Math.min(...acc.map((m) => m.validYears.size));
+    const tempYearsArr = acc.map((m) => m.validYearsTemp.size);
+    const precipYearsArr = acc.map((m) => m.validYearsPrecip.size);
+    const humYearsArr = acc.map((m) => m.validYearsHumidity.size);
+    const minYears = Math.min(...tempYearsArr, ...precipYearsArr);
 
     const result: RawClimateNormalResult = {
       monthly,
@@ -301,11 +327,20 @@ async function fetchOpenMeteoWmoNormal(
       annualPrecip: round1(unroundedAnnualPrecip),
       avgHumidity,
       sourceMetadata: {
-        providerName: 'Copernicus ERA5-Land / ERA5-Seamless (Open-Meteo)',
-        dataset: 'ECMWF ERA5-Land + ajuste altimétrico Copernicus DEM 90 m',
+        providerName: 'Open-Meteo Historical Archive (ECMWF ERA5-Seamless)',
+        modelId: OPEN_METEO_CLIMATE_MODEL,
+        dataset: 'Modelo explícito era5_seamless (ERA5-Land ~9 km en tierra / ERA5 ~25 km en costa) + ajuste DEM Copernicus 90 m',
         period: 'Normal OMM 1991–2020 (30 años)',
         yearsCount: minYears,
-        spatialResolution: '~9 km (0.1°) con ajuste topográfico',
+        validYearsByVariable: {
+          temperature: { min: Math.min(...tempYearsArr), max: Math.max(...tempYearsArr) },
+          precipitation: { min: Math.min(...precipYearsArr), max: Math.max(...precipYearsArr) },
+          humidity:
+            avgHumidity !== null
+              ? { min: Math.min(...humYearsArr), max: Math.max(...humYearsArr) }
+              : null,
+        },
+        spatialResolution: '~9 km (0.1° ERA5-Land) / ~25 km (ERA5 en celdas costeras)',
         gridElevationMeters,
         tempRangeMethod: 'direct_daily_mean',
         humidityAvailable: avgHumidity !== null,
@@ -316,7 +351,7 @@ async function fetchOpenMeteoWmoNormal(
     return validateClimateNormals(result) ? result : null;
   } catch (err) {
     clearTimeout(timeout);
-    console.warn('Open-Meteo ERA5-Land (1991–2020) no disponible, intentando respaldo NASA POWER:', err);
+    console.warn('Open-Meteo era5_seamless (1991–2020) no disponible, intentando respaldo NASA POWER:', err);
     return null;
   }
 }
@@ -432,6 +467,10 @@ async function fetchNasaPowerWmoNormal(
         tempMax: round1(rawMax),
         tempMin: round1(rawMin),
         precipitationMm: round1(rawPrecip),
+        validYearsTemp: tCount,
+        validYearsPrecip: pCount,
+        validYearsHumidity: rhCount,
+        isTempRangeEstimated: true,
       });
     }
 
@@ -442,6 +481,10 @@ async function fetchNasaPowerWmoNormal(
         ? Math.round(coords[2])
         : null;
 
+    const tempYearsArr = monthly.map((m) => m.validYearsTemp ?? 0);
+    const precipYearsArr = monthly.map((m) => m.validYearsPrecip ?? 0);
+    const humYearsArr = monthly.map((m) => m.validYearsHumidity ?? 0);
+
     const result: RawClimateNormalResult = {
       monthly,
       annualMean: round1(weightedMeanSum / TOTAL_YEAR_DAYS),
@@ -451,9 +494,18 @@ async function fetchNasaPowerWmoNormal(
       avgHumidity,
       sourceMetadata: {
         providerName: 'NASA POWER / MERRA-2 (Respaldo Mensual)',
-        dataset: 'MERRA-2 Reanalysis (serie mensual 1991–2020)',
+        modelId: 'merra2_power_monthly',
+        dataset: 'NASA POWER MERRA-2 (serie mensual 1991–2020; Tmáx/Tmín estimadas por T2M ± T2M_RANGE/2)',
         period: 'Normal OMM 1991–2020 (30 años)',
         yearsCount: minValidYears,
+        validYearsByVariable: {
+          temperature: { min: Math.min(...tempYearsArr), max: Math.max(...tempYearsArr) },
+          precipitation: { min: Math.min(...precipYearsArr), max: Math.max(...precipYearsArr) },
+          humidity:
+            avgHumidity !== null
+              ? { min: Math.min(...humYearsArr), max: Math.max(...humYearsArr) }
+              : null,
+        },
         spatialResolution: '~55 km (0.5° × 0.625°)',
         gridElevationMeters,
         tempRangeMethod: 'diurnal_range_derived',
@@ -524,14 +576,48 @@ function findNearestMexicanStation(
     thermalOscillation: nearestStation.thermalOscillation,
     sourceAgency: nearestStation.sourceAgency,
     notes: nearestStation.notes,
+    catalogOrigin: nearestStation.catalogOrigin,
+    documentaryReference: nearestStation.documentaryReference,
+    climatologicalPeriod: nearestStation.climatologicalPeriod,
+    sourceUrl: nearestStation.sourceUrl,
+    consultedDate: nearestStation.consultedDate,
+    provenanceStatus: nearestStation.provenanceStatus,
   };
 }
 
+export function extractClimateGroupCode(formula: string): string {
+  const f = formula.trim().toLowerCase();
+  if (f.startsWith('et') || f.startsWith('ef')) return 'E';
+  if (f.startsWith('c(e)')) return 'C(E)';
+  if (f.startsWith('(a)c')) return '(A)C';
+  if (f.startsWith('a(c)')) return 'A(C)';
+  if (f.startsWith('bw')) return 'BW';
+  if (f.startsWith('bs')) return 'BS';
+  if (f.startsWith('a')) return 'A';
+  if (f.startsWith('c')) return 'C';
+  return f.slice(0, 1).toUpperCase() || 'N/D';
+}
+
+function areAdjacentClimateGroups(group1: string, group2: string): boolean {
+  const pairs: Array<[string, string]> = [
+    ['C', '(A)C'],
+    ['A', '(A)C'],
+    ['A', 'A(C)'],
+    ['A(C)', '(A)C'],
+    ['C', 'C(E)'],
+    ['C(E)', 'E'],
+    ['BS', 'BW'],
+  ];
+  return pairs.some(([a, b]) => (group1 === a && group2 === b) || (group1 === b && group2 === a));
+}
+
 /**
- * Ejecuta el análisis cruzado de doble verificación comparando la normal OMM (1991–2020)
- * de la fuente activa con los registros históricos de la estación SMN / CONABIO más cercana.
+ * Compara la normal OMM (1991–2020) calculada desde el reanálisis activo con la estación
+ * más cercana del catálogo interno de referencia, separando estrictamente la coincidencia
+ * categórica del grupo climático de las diferencias cuantitativas entre variables y sin
+ * puntuaciones arbitrarias de concordancia.
  */
-function performDoubleVerification(
+export function buildReferenceStationComparison(
   primaryGarcia: ReturnType<typeof classifyEnriquetaGarcia>,
   annualMeanTemp: number,
   annualPrecip: number,
@@ -543,12 +629,14 @@ function performDoubleVerification(
   elevationMeters?: number | null
 ): DoubleVerificationData {
   const isMexicoTerritory = lat >= 14.0 && lat <= 33.2 && lng >= -118.8 && lng <= -86.0;
+  const primaryGroupCode = extractClimateGroupCode(primaryGarcia.formula);
 
   const zeroInventionDisclaimer =
-    `Protocolo de integridad científica: Todos los valores del climograma y de las normales mensuales se calculan directamente a partir de observaciones y reanálisis validados de 30 años (${sourceMetadata.providerName}, ${sourceMetadata.period}, resolución ${sourceMetadata.spatialResolution}), sin interpolaciones inventadas ni variables sintéticas, y se contrastan con el catálogo de estaciones del SMN / CONABIO.`;
+    `Protocolo de trazabilidad científica: Los valores del climograma y de las normales mensuales se calculan directamente a partir de series de reanálisis de 30 años (${sourceMetadata.providerName}, modelo ${sourceMetadata.modelId}, ${sourceMetadata.period}, resolución ${sourceMetadata.spatialResolution}), sin generar datos sintéticos. La comparación con estación utiliza un catálogo interno de referencia no certificado en línea.`;
 
   const primarySourcePayload = {
     name: sourceMetadata.providerName,
+    modelId: sourceMetadata.modelId,
     period: sourceMetadata.period,
     spatialResolution: sourceMetadata.spatialResolution,
     gridElevationMeters: sourceMetadata.gridElevationMeters,
@@ -562,9 +650,15 @@ function performDoubleVerification(
   if (!isMexicoTerritory || !station) {
     return {
       status: 'international',
-      verdictTitle: 'Verificación Global por Normal OMM (1991–2020)',
-      verdictDescription: `Punto fuera del territorio mexicano. Se emplean exclusivamente las normales climatológicas de ${sourceMetadata.yearsCount} años de ${sourceMetadata.providerName} (${sourceMetadata.spatialResolution}).`,
-      concordanceScore: 90,
+      verdictTitle: 'Sin estación de referencia en el catálogo interno',
+      verdictDescription: `No existe una estación de referencia dentro del radio de cobertura del catálogo interno de México para este sitio. Los resultados corresponden exclusivamente a la serie de reanálisis (${sourceMetadata.providerName}, modelo ${sourceMetadata.modelId}, ${sourceMetadata.yearsCount} años válidos mínimos). No se asigna ningún indicador de concordancia.`,
+      categoricalMatch: 'no_reference_station',
+      categoricalMatchLabel: 'No aplicable (sin estación de referencia disponible)',
+      primaryGroupCode,
+      stationGroupCode: null,
+      quantitativeComparison: null,
+      isInternalCatalog: true,
+      catalogDisclaimer: INTERNAL_STATION_CATALOG_NOTICE,
       isMexicoTerritory,
       primarySource: primarySourcePayload,
       stationSource: null,
@@ -572,64 +666,35 @@ function performDoubleVerification(
     };
   }
 
-  const primaryFormula = primaryGarcia.formula.toLowerCase();
-  const stationFormula = station.officialFormula.toLowerCase();
+  const stationGroupCode = extractClimateGroupCode(station.officialFormula);
+  const tempDiffC = round1(annualMeanTemp - station.annualMeanTemp);
+  const precipDiffMm = round1(annualPrecip - station.annualPrecipitation);
+  const precipDiffPct =
+    station.annualPrecipitation > 0
+      ? round1(((annualPrecip - station.annualPrecipitation) / station.annualPrecipitation) * 100)
+      : null;
+  const ptDiff = round1(ptQuotient - station.ptQuotient);
 
-  const getGroup = (f: string) => {
-    if (f.startsWith('et') || f.startsWith('ef')) return 'E';
-    if (f.startsWith('c(e)')) return 'C(E)';
-    if (f.startsWith('(a)c')) return '(A)C';
-    if (f.startsWith('bw')) return 'BW';
-    if (f.startsWith('bs')) return 'BS';
-    if (f.startsWith('a')) return 'A';
-    if (f.startsWith('c')) return 'C';
-    return f.slice(0, 1).toUpperCase();
+  const quantitativeComparison: ClimateQuantitativeComparison = {
+    tempDiffC,
+    precipDiffMm,
+    precipDiffPct,
+    ptDiff,
+    altitudeDeltaMeters: station.altitudeDeltaMeters,
   };
 
-  const group1 = getGroup(primaryFormula);
-  const group2 = getGroup(stationFormula);
-
-  let score = 30;
-  if (group1 === group2) {
-    score += 40;
-  } else if (
-    (group1 === 'C' && group2 === '(A)C') ||
-    (group1 === '(A)C' && group2 === 'C') ||
-    (group1 === 'A' && group2 === '(A)C') ||
-    (group1 === '(A)C' && group2 === 'A') ||
-    (group1 === 'C' && group2 === 'C(E)') ||
-    (group1 === 'C(E)' && group2 === 'C') ||
-    (group1 === 'BS' && group2 === 'BW') ||
-    (group1 === 'BW' && group2 === 'BS')
-  ) {
-    score += 25;
-  }
-
-  const isW1 = (f: string) => f.includes('w1');
-  const isW2 = (f: string) => f.includes('w2');
-  const isW0 = (f: string) => f.includes('w0');
-  const isDry = (f: string) => f.includes('bs') || f.includes('bw');
-  const isMed = (f: string) => f.includes('s') && !f.includes('bs');
-  const isHumid = (f: string) => f.includes('(f)') || f.includes('(fm)') || f.includes('(m)') || f.startsWith('af') || f.startsWith('am');
-
-  if (
-    (isW1(primaryFormula) && isW1(stationFormula)) ||
-    (isW2(primaryFormula) && isW2(stationFormula)) ||
-    (isW0(primaryFormula) && isW0(stationFormula)) ||
-    (isDry(primaryFormula) && isDry(stationFormula)) ||
-    (isMed(primaryFormula) && isMed(stationFormula)) ||
-    (isHumid(primaryFormula) && isHumid(stationFormula))
-  ) {
-    score += 20;
+  let categoricalMatch: ClimateCategoricalMatch;
+  let categoricalMatchLabel: string;
+  if (primaryGroupCode === stationGroupCode) {
+    categoricalMatch = 'same_group';
+    categoricalMatchLabel = `Coincidencia de grupo climático (${primaryGroupCode} = ${stationGroupCode})`;
+  } else if (areAdjacentClimateGroups(primaryGroupCode, stationGroupCode)) {
+    categoricalMatch = 'adjacent_group';
+    categoricalMatchLabel = `Grupos climáticos adyacentes (${primaryGroupCode} vs. ${stationGroupCode})`;
   } else {
-    score += 10;
+    categoricalMatch = 'different_group';
+    categoricalMatchLabel = `Grupos climáticos distintos (${primaryGroupCode} vs. ${stationGroupCode})`;
   }
-
-  if (primaryGarcia.gangesRegime && station.officialFormula.includes('g')) {
-    score += 10;
-  }
-
-  score = Math.min(100, Math.max(45, score));
 
   let status: DoubleVerificationData['status'] = 'full_concordance';
   let verdictTitle = '';
@@ -641,27 +706,38 @@ function performDoubleVerification(
       ? Math.abs(Math.round(elevationMeters - sourceMetadata.gridElevationMeters))
       : 0;
 
-  if (group1 === group2) {
+  const fmtSign = (val: number, unit: string) => `${val > 0 ? '+' : ''}${val.toFixed(1)} ${unit}`;
+  const quantSummary = `ΔT = ${fmtSign(tempDiffC, '°C')}, ΔP = ${fmtSign(precipDiffMm, 'mm')}${
+    precipDiffPct !== null ? ` (${precipDiffPct > 0 ? '+' : ''}${precipDiffPct.toFixed(1)}%)` : ''
+  }`;
+
+  if (primaryGroupCode === stationGroupCode) {
     status = 'full_concordance';
-    verdictTitle = 'Doble Verificación Conforme: Alta Concordancia';
-    verdictDescription = `Tanto la normal OMM 1991–2020 (${sourceMetadata.providerName}) como la estación oficial de referencia ${station.stationName} (${station.state}, a ${station.distanceKm} km) certifican el mismo grupo climático [${primaryGarcia.mainGroup}] y régimen pluviométrico (${station.officialFormula}).`;
+    verdictTitle = 'Comparación climática con estación de referencia: mismo grupo climático';
+    verdictDescription = `El reanálisis (${sourceMetadata.modelId}) y la estación de referencia del catálogo interno ${station.stationName} (${station.state}, a ${station.distanceKm} km) coinciden categóricamente en el grupo climático ${primaryGroupCode}. Diferencias cuantitativas (reanálisis − estación): ${quantSummary}.`;
   } else if (Math.abs(altDiff) > 180 || gridAltDiff > 250) {
     status = 'topographic_variation';
     const effectiveDiff = Math.max(Math.abs(altDiff), gridAltDiff);
-    const lapseDeg = Math.round(effectiveDiff * 0.0065 * 10) / 10;
-    verdictTitle = 'Variación Microclimática Altimétrica Verificada';
-    verdictDescription = `Existe un contraste topográfico de ${effectiveDiff} m entre el punto (${elevationMeters ?? 'cota'} msnm), la celda del reanálisis (${sourceMetadata.gridElevationMeters ?? 'N/D'} msnm) y la estación ${station.stationName} (${station.stationElevationMeters} msnm). El gradiente térmico vertical (~${lapseDeg} °C) explica físicamente la transición entre [${primaryGarcia.formula}] y [${station.officialFormula}].`;
+    const lapseDeg = round1(effectiveDiff * 0.0065);
+    verdictTitle = 'Comparación climática con estación de referencia: contraste altimétrico';
+    verdictDescription = `Clasificación categórica divergente (${primaryGroupCode} vs. ${stationGroupCode}) asociada a un desnivel de ${effectiveDiff} m (gradiente térmico adiabático orientativo ~${lapseDeg} °C) respecto a la estación ${station.stationName} (${station.stationElevationMeters} m s.n.m., a ${station.distanceKm} km). Diferencias cuantitativas: ${quantSummary}.`;
   } else {
     status = 'microclimate_transition';
-    verdictTitle = 'Zona de Transición Ecotonal / Microclima Local';
-    verdictDescription = `El sitio se ubica en una franja de transición hídrica o bioclimática próxima al umbral de [${primaryGarcia.formula}] respecto a [${station.officialFormula}] de la estación ${station.stationName} (a ${station.distanceKm} km).`;
+    verdictTitle = 'Comparación climática con estación de referencia: transición climática o discrepancia local';
+    verdictDescription = `Clasificación categórica distinta (${primaryGroupCode} [${primaryGarcia.formula}] vs. ${stationGroupCode} [${station.officialFormula}]) respecto a la estación de referencia del catálogo interno ${station.stationName} (a ${station.distanceKm} km). Diferencias cuantitativas: ${quantSummary}.`;
   }
 
   return {
     status,
     verdictTitle,
     verdictDescription,
-    concordanceScore: score,
+    categoricalMatch,
+    categoricalMatchLabel,
+    primaryGroupCode,
+    stationGroupCode,
+    quantitativeComparison,
+    isInternalCatalog: true,
+    catalogDisclaimer: INTERNAL_STATION_CATALOG_NOTICE,
     isMexicoTerritory,
     primarySource: primarySourcePayload,
     stationSource: station,
@@ -736,11 +812,11 @@ export async function getClimateData(
       sourceMetadata
     );
 
-    // 5. Búsqueda de estación meteorológica oficial del SMN / CONABIO más cercana
+    // 5. Búsqueda de estación más cercana en el catálogo interno de referencia
     const nearestStation = findNearestMexicanStation(lat, lng, elevationMeters);
 
-    // 6. Doble Verificación cruzada con la fuente realmente utilizada
-    const doubleVerification = performDoubleVerification(
+    // 6. Comparación climática con estación de referencia (categórica y cuantitativa, sin puntajes arbitrarios)
+    const doubleVerification = buildReferenceStationComparison(
       garcia,
       annualMean,
       annualPrecip,
