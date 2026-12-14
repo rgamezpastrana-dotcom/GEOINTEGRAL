@@ -12,7 +12,8 @@ import { createLeafletHypsometricLayer } from '../utils/hypsometricRenderer';
 import type { MapViewportSnapshot } from '../utils/exportMapPng';
 import type {
   ElevationSourceType,
-  GeoBounds,
+  MapFitBoundsRequest,
+  ReliefStatusFeedback,
   SurfaceGeometrySelection,
   TerrainInteractionTool,
   TerrainLayerConfig,
@@ -22,6 +23,10 @@ import {
   createLeafletThematicGridLayer,
   renderThematicOverlayCanvas,
 } from '../utils/terrain/leafletTerrainOverlay';
+import {
+  formatDiagnosticError,
+  validateWgs84Bounds,
+} from '../utils/terrain/terrainDiagnostics';
 import { extractContoursForBounds } from '../utils/terrain/terrainService';
 
 export interface LeafletReliefOverlayProps {
@@ -33,7 +38,12 @@ export interface LeafletReliefOverlayProps {
   profileVertices: Coordinates[];
   draftVertices: Coordinates[];
   profileHoverCoord: Coordinates | null;
-  fitBoundsTarget?: GeoBounds | null;
+  fitBoundsTarget?: MapFitBoundsRequest | null;
+  demCenterStatus?: ReliefStatusFeedback | null;
+  thematicLayerStatus?: ReliefStatusFeedback | null;
+  onFitBoundsCompleted?: (request: MapFitBoundsRequest) => void;
+  onFitBoundsError?: (message: string, request?: MapFitBoundsRequest) => void;
+  onThematicStatusChange?: (status: ReliefStatusFeedback | null) => void;
   onReliefMapClick?: (coord: Coordinates) => void;
   onReliefMapDoubleClick?: () => void;
 }
@@ -118,6 +128,10 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   const onBasemapFallbackRef = useRef(onBasemapFallback);
   const reliefPropsRef = useRef(reliefProps);
   const basemapSwitchTokenRef = useRef<number>(0);
+  const lastFitRequestIdRef = useRef<number>(reliefProps?.fitBoundsTarget?.requestId ?? 0);
+  const suppressAutoPanUntilRef = useRef<number>(0);
+  const lastFittedRouteRef = useRef<TerrestrialRoute | null>(null);
+  const lastFittedLocalityRef = useRef<NearbyLocality | null>(null);
 
   useEffect(() => {
     onViewChangeRef.current = onViewChange;
@@ -196,8 +210,21 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       }
     });
 
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' && containerRef.current
+        ? new ResizeObserver(() => {
+            if (mapRef.current === map) {
+              map.invalidateSize({ pan: false, animate: false });
+            }
+          })
+        : null;
+    if (resizeObserver && containerRef.current) {
+      resizeObserver.observe(containerRef.current);
+    }
+
     return () => {
       cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
       basemapSwitchTokenRef.current += 1;
       try {
         if (vectorLayerRef.current) {
@@ -561,8 +588,14 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       primaryMarkerRef.current.setLatLng([center.lat, center.lng]);
     }
 
-    map.panTo([center.lat, center.lng], { animate: true });
-  }, [center.lat, center.lng]);
+    const pendingFit = reliefProps?.fitBoundsTarget;
+    const hasPendingFit = Boolean(
+      pendingFit && pendingFit.requestId !== lastFitRequestIdRef.current
+    );
+    if (!hasPendingFit && Date.now() >= suppressAutoPanUntilRef.current) {
+      map.panTo([center.lat, center.lng], { animate: true });
+    }
+  }, [center.lat, center.lng, reliefProps?.fitBoundsTarget]);
 
   // Manejar trazado de ruta terrestre por carretera
   useEffect(() => {
@@ -584,12 +617,25 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 
       routePolylineRef.current = polyline;
 
-      const bounds = L.latLngBounds(latLngs);
-      bounds.extend([center.lat, center.lng]);
-      bounds.extend([terrestrialRoute.destinationCoords.lat, terrestrialRoute.destinationCoords.lng]);
-      map.fitBounds(bounds, { padding: [50, 50] });
+      const pendingFit = reliefProps?.fitBoundsTarget;
+      const hasPendingFit = Boolean(
+        pendingFit && pendingFit.requestId !== lastFitRequestIdRef.current
+      );
+      if (
+        terrestrialRoute !== lastFittedRouteRef.current &&
+        !hasPendingFit &&
+        Date.now() >= suppressAutoPanUntilRef.current
+      ) {
+        const bounds = L.latLngBounds(latLngs);
+        bounds.extend([center.lat, center.lng]);
+        bounds.extend([terrestrialRoute.destinationCoords.lat, terrestrialRoute.destinationCoords.lng]);
+        map.fitBounds(bounds, { padding: [50, 50] });
+      }
+      lastFittedRouteRef.current = terrestrialRoute;
+    } else {
+      lastFittedRouteRef.current = null;
     }
-  }, [terrestrialRoute, center.lat, center.lng]);
+  }, [terrestrialRoute, center.lat, center.lng, reliefProps?.fitBoundsTarget]);
 
   // Manejar trazado de vector geodésico y marcador de localidad seleccionada
   useEffect(() => {
@@ -630,15 +676,27 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 
       geodesicPolylineRef.current = polyline;
 
-      if (!terrestrialRoute || terrestrialRoute.status !== 'success') {
+      const pendingFit = reliefProps?.fitBoundsTarget;
+      const hasPendingFit = Boolean(
+        pendingFit && pendingFit.requestId !== lastFitRequestIdRef.current
+      );
+      if (
+        selectedLocality !== lastFittedLocalityRef.current &&
+        (!terrestrialRoute || terrestrialRoute.status !== 'success') &&
+        !hasPendingFit &&
+        Date.now() >= suppressAutoPanUntilRef.current
+      ) {
         const bounds = L.latLngBounds([
           [center.lat, center.lng],
           [selectedLocality.lat, selectedLocality.lng],
         ]);
         map.fitBounds(bounds, { padding: [60, 60] });
       }
+      lastFittedLocalityRef.current = selectedLocality;
+    } else {
+      lastFittedLocalityRef.current = null;
     }
-  }, [selectedLocality, center.lat, center.lng, terrestrialRoute]);
+  }, [selectedLocality, center.lat, center.lng, terrestrialRoute, reliefProps?.fitBoundsTarget]);
 
   // Capa temática de relieve (AWS Terrarium GridLayer o GeoTIFF local ImageOverlay)
   useEffect(() => {
@@ -647,10 +705,8 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 
     const removeThematic = () => {
       if (thematicLayerRef.current) {
-        try {
+        if (map.hasLayer(thematicLayerRef.current)) {
           map.removeLayer(thematicLayerRef.current);
-        } catch {
-          // ignorar
         }
         thematicLayerRef.current = null;
       }
@@ -659,6 +715,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     const cfg = reliefProps?.layerConfig;
     if (!reliefProps || !cfg || cfg.activeLayer === 'none') {
       removeThematic();
+      reliefPropsRef.current?.onThematicStatusChange?.(null);
       return;
     }
 
@@ -670,19 +727,47 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 
     if (reliefProps.sourceType === 'local-geotiff') {
       removeThematic();
-      if (!reliefProps.localDem) return;
+      if (!reliefProps.localDem) {
+        reliefPropsRef.current?.onThematicStatusChange?.(null);
+        return;
+      }
+
+      const boundsValidation = validateWgs84Bounds(reliefProps.localDem.wgs84Bounds);
+      if (!boundsValidation.valid || !boundsValidation.bounds) {
+        reliefPropsRef.current?.onThematicStatusChange?.({
+          kind: 'error',
+          message:
+            boundsValidation.error ||
+            'No se pudo generar la capa temática: límites WGS84 del GeoTIFF inválidos.',
+        });
+        return;
+      }
+
       const ac = new AbortController();
+      reliefPropsRef.current?.onThematicStatusChange?.({
+        kind: 'loading',
+        message: 'Generando capa temática...',
+      });
+
       void (async () => {
         try {
           const rendered = await renderThematicOverlayCanvas(
-            reliefProps.localDem!.wgs84Bounds,
+            boundsValidation.bounds!,
             cfg,
             'local-geotiff',
             reliefProps.localDem,
             320_000,
             ac.signal
           );
-          if (!rendered || ac.signal.aborted || mapRef.current !== map) return;
+          if (ac.signal.aborted || mapRef.current !== map) return;
+          if (!rendered) {
+            reliefPropsRef.current?.onThematicStatusChange?.({
+              kind: 'error',
+              message:
+                'No se encontraron valores de elevación válidos en el GeoTIFF para generar la capa temática.',
+            });
+            return;
+          }
           const imgOverlay = L.imageOverlay(
             rendered.dataUrl,
             [
@@ -693,8 +778,23 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
           );
           imgOverlay.addTo(map);
           thematicLayerRef.current = imgOverlay;
-        } catch {
-          // ignorar si abortado
+          if (demBoundsRectRef.current && map.hasLayer(demBoundsRectRef.current)) {
+            demBoundsRectRef.current.bringToFront();
+          }
+          reliefPropsRef.current?.onThematicStatusChange?.({
+            kind: 'success',
+            message: 'Capa temática cargada correctamente.',
+          });
+        } catch (err) {
+          const isAborted =
+            ac.signal.aborted ||
+            (err instanceof DOMException && err.name === 'AbortError');
+          if (isAborted) return;
+          console.error('Error al renderizar capa temática de GeoTIFF en Leaflet:', err);
+          reliefPropsRef.current?.onThematicStatusChange?.({
+            kind: 'error',
+            message: `Error al generar la capa temática del MDE: ${formatDiagnosticError(err)}`,
+          });
         }
       })();
 
@@ -705,9 +805,21 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     }
 
     removeThematic();
-    const gridLayer = createLeafletThematicGridLayer(cfg);
-    gridLayer.addTo(map);
-    thematicLayerRef.current = gridLayer;
+    try {
+      const gridLayer = createLeafletThematicGridLayer(cfg);
+      gridLayer.addTo(map);
+      thematicLayerRef.current = gridLayer;
+      reliefPropsRef.current?.onThematicStatusChange?.({
+        kind: 'success',
+        message: 'Capa temática cargada correctamente.',
+      });
+    } catch (err) {
+      console.error('Error al cargar capa temática AWS Terrarium en Leaflet:', err);
+      reliefPropsRef.current?.onThematicStatusChange?.({
+        kind: 'error',
+        message: `Error al generar la capa temática: ${formatDiagnosticError(err)}`,
+      });
+    }
 
     return () => {
       removeThematic();
@@ -733,10 +845,8 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 
     const clearContours = () => {
       if (contourGroupRef.current) {
-        try {
+        if (map.hasLayer(contourGroupRef.current)) {
           map.removeLayer(contourGroupRef.current);
-        } catch {
-          // ignorar
         }
         contourGroupRef.current = null;
       }
@@ -756,6 +866,11 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       timer = window.setTimeout(async () => {
         if (activeAbort) activeAbort.abort();
         activeAbort = new AbortController();
+
+        reliefPropsRef.current?.onThematicStatusChange?.({
+          kind: 'loading',
+          message: 'Generando capa temática...',
+        });
 
         try {
           const b = map.getBounds();
@@ -802,8 +917,20 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 
           group.addTo(map);
           contourGroupRef.current = group;
-        } catch {
-          // ignorar si cancelado
+          reliefPropsRef.current?.onThematicStatusChange?.({
+            kind: 'success',
+            message: 'Capa temática cargada correctamente.',
+          });
+        } catch (err) {
+          const isAborted =
+            activeAbort?.signal.aborted ||
+            (err instanceof DOMException && err.name === 'AbortError');
+          if (isAborted) return;
+          console.error('Error al generar curvas de nivel en Leaflet:', err);
+          reliefPropsRef.current?.onThematicStatusChange?.({
+            kind: 'error',
+            message: `Error al generar curvas de nivel: ${formatDiagnosticError(err)}`,
+          });
         }
       }, 260);
     };
@@ -829,18 +956,22 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     reliefProps?.layerConfig.opacity,
   ]);
 
-  // Huella de cobertura de GeoTIFF local cargado
+  // Huella perimetral de cobertura del GeoTIFF local cargado
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     if (demBoundsRectRef.current) {
-      map.removeLayer(demBoundsRectRef.current);
+      if (map.hasLayer(demBoundsRectRef.current)) {
+        map.removeLayer(demBoundsRectRef.current);
+      }
       demBoundsRectRef.current = null;
     }
 
     if (reliefProps?.sourceType === 'local-geotiff' && reliefProps.localDem) {
-      const b = reliefProps.localDem.wgs84Bounds;
+      const validation = validateWgs84Bounds(reliefProps.localDem.wgs84Bounds);
+      if (!validation.valid || !validation.bounds) return;
+      const b = validation.bounds;
       const rect = L.rectangle(
         [
           [b.south, b.west],
@@ -848,12 +979,14 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         ],
         {
           color: '#0f766e',
-          weight: 2,
-          dashArray: '6, 4',
-          fill: false,
+          weight: 2.5,
+          dashArray: '7, 5',
+          fillColor: '#0d9488',
+          fillOpacity: 0.04,
           interactive: false,
         }
       ).addTo(map);
+      rect.bringToFront();
       demBoundsRectRef.current = rect;
     }
   }, [reliefProps?.sourceType, reliefProps?.localDem]);
@@ -980,22 +1113,73 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     }
   }, [reliefProps?.profileHoverCoord]);
 
-  // Encuadre automático al importar GeoTIFF o polígono vectorial
+  // Encuadre efectivo al importar GeoTIFF, presionar "Centrar en MDE" o importar polígono vectorial
   useEffect(() => {
     const map = mapRef.current;
     const target = reliefProps?.fitBoundsTarget;
-    if (!map || !target) return;
-    try {
-      map.fitBounds(
-        [
-          [target.south, target.west],
-          [target.north, target.east],
-        ],
-        { padding: [36, 36], maxZoom: 15 }
+    if (!target) return;
+    if (target.requestId === lastFitRequestIdRef.current) return;
+
+    if (!map) {
+      reliefPropsRef.current?.onFitBoundsError?.(
+        'El mapa Leaflet aún no está inicializado para centrar el MDE.',
+        target
       );
-    } catch {
-      // ignorar
+      return;
     }
+
+    const validation = validateWgs84Bounds(target.bounds);
+    if (!validation.valid || !validation.bounds) {
+      lastFitRequestIdRef.current = target.requestId;
+      reliefPropsRef.current?.onFitBoundsError?.(
+        validation.error || 'No se pudo centrar el mapa: los límites WGS84 del MDE no son válidos.',
+        target
+      );
+      return;
+    }
+
+    lastFitRequestIdRef.current = target.requestId;
+    suppressAutoPanUntilRef.current = Date.now() + 1200;
+
+    const { south, west, north, east } = validation.bounds;
+    let rafId: number | null = null;
+
+    try {
+      map.stop();
+      map.invalidateSize({ pan: false, animate: false });
+      const leafletBounds = L.latLngBounds([south, west], [north, east]);
+      map.fitBounds(leafletBounds, {
+        padding: [36, 36],
+        maxZoom: 16,
+        animate: true,
+      });
+
+      // Confirmar tamaño del contenedor tras un posible scrollIntoView o cambio de layout
+      rafId = window.requestAnimationFrame(() => {
+        if (mapRef.current !== map) return;
+        const size = map.getSize();
+        if (size.x <= 0 || size.y <= 0) {
+          map.invalidateSize({ pan: false, animate: false });
+          map.fitBounds(leafletBounds, {
+            padding: [36, 36],
+            maxZoom: 16,
+            animate: false,
+          });
+        }
+      });
+
+      reliefPropsRef.current?.onFitBoundsCompleted?.(target);
+    } catch (err) {
+      console.error('Error al centrar el mapa Leaflet en los límites del MDE:', err);
+      reliefPropsRef.current?.onFitBoundsError?.(
+        `Error al centrar el mapa en la extensión del MDE: ${formatDiagnosticError(err)}`,
+        target
+      );
+    }
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, [reliefProps?.fitBoundsTarget]);
 
   return <div ref={containerRef} className="w-full h-full z-0" />;

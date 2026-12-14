@@ -5,6 +5,7 @@ import {
   AreaChart,
   BookOpen,
   Box,
+  CheckCircle2,
   Circle,
   Compass,
   Crosshair,
@@ -31,6 +32,7 @@ import type {
   ElevationSourceType,
   PointMorphometryResult,
   ProfileSamplePoint,
+  ReliefStatusFeedback,
   SurfaceAnalysisResult,
   SurfaceGeometrySelection,
   Terrain3DConfig,
@@ -83,6 +85,8 @@ interface ReliefModuleProps {
   isLoadingGeoTiff: boolean;
   geoTiffProgress: number;
   geoTiffError: string | null;
+  demCenterStatus: ReliefStatusFeedback | null;
+  thematicLayerStatus: ReliefStatusFeedback | null;
   onUploadGeoTiff: (file: File) => Promise<void>;
   onLoadCogUrl: (url: string) => Promise<void>;
   onFitToLocalDem: () => void;
@@ -133,6 +137,8 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
   isLoadingGeoTiff,
   geoTiffProgress,
   geoTiffError,
+  demCenterStatus,
+  thematicLayerStatus,
   onUploadGeoTiff,
   onLoadCogUrl,
   onFitToLocalDem,
@@ -549,9 +555,10 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                       <button
                         type="button"
                         onClick={onFitToLocalDem}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium"
+                        className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold flex items-center gap-1.5 transition"
                       >
-                        Centrar en MDE
+                        <Crosshair className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>Centrar en MDE</span>
                       </button>
                     )}
                   </div>
@@ -605,6 +612,51 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                     <div className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2.5 flex items-start gap-2">
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                       <span className="break-words">{geoTiffError}</span>
+                    </div>
+                  )}
+
+                  {(demCenterStatus || thematicLayerStatus) && (
+                    <div className="space-y-1.5">
+                      {demCenterStatus && (
+                        <div
+                          className={`text-[11px] rounded-lg px-2.5 py-2 border flex items-start gap-2 ${
+                            demCenterStatus.kind === 'error'
+                              ? 'bg-rose-50 border-rose-200 text-rose-800'
+                              : demCenterStatus.kind === 'success'
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                : 'bg-slate-50 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {demCenterStatus.kind === 'loading' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 shrink-0 mt-0.5" />
+                          ) : demCenterStatus.kind === 'error' ? (
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                          )}
+                          <span className="break-words">{demCenterStatus.message}</span>
+                        </div>
+                      )}
+                      {thematicLayerStatus && (
+                        <div
+                          className={`text-[11px] rounded-lg px-2.5 py-2 border flex items-start gap-2 ${
+                            thematicLayerStatus.kind === 'error'
+                              ? 'bg-rose-50 border-rose-200 text-rose-800'
+                              : thematicLayerStatus.kind === 'success'
+                                ? 'bg-teal-50 border-teal-200 text-teal-900'
+                                : 'bg-slate-50 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {thematicLayerStatus.kind === 'loading' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-600 shrink-0 mt-0.5" />
+                          ) : thematicLayerStatus.kind === 'error' ? (
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-teal-600 shrink-0 mt-0.5" />
+                          )}
+                          <span className="break-words">{thematicLayerStatus.message}</span>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Coordinates } from '../types';
 import type {
   ElevationSourceType,
-  GeoBounds,
+  MapFitBoundsRequest,
   PointMorphometryResult,
   ProfileSamplePoint,
+  ReliefStatusFeedback,
   SurfaceAnalysisResult,
   SurfaceGeometrySelection,
   Terrain3DConfig,
@@ -17,6 +18,7 @@ import type {
 import type { MapViewportSnapshot } from '../utils/exportMapPng';
 import { loadLocalGeoTiff, type LocalDemDataset } from '../utils/terrain/geotiffLoader';
 import { getTerrainLayerDefinition } from '../utils/terrain/palettes';
+import { validateWgs84Bounds } from '../utils/terrain/terrainDiagnostics';
 import {
   buildCircleSelection,
   buildPolygonSelection,
@@ -50,16 +52,29 @@ const DEFAULT_3D_CONFIG: Terrain3DConfig = {
   drapeThematicLayer: true,
 };
 
+export const MAIN_MAP_CONTAINER_ID = 'main-map-container';
+
+function scrollToMainMapContainer(): void {
+  if (typeof document === 'undefined') return;
+  const el = document.getElementById(MAIN_MAP_CONTAINER_ID);
+  if (el && typeof el.scrollIntoView === 'function') {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+
 export function useReliefAnalysis(
   coordinates: Coordinates,
   isReliefModuleActive: boolean,
-  viewport: MapViewportSnapshot
+  viewport: MapViewportSnapshot,
+  onSelectCoordinates?: (coords: Coordinates) => void
 ) {
   const [sourceType, setSourceType] = useState<ElevationSourceType>('aws-terrarium');
   const [localDem, setLocalDem] = useState<LocalDemDataset | null>(null);
   const [isLoadingGeoTiff, setIsLoadingGeoTiff] = useState(false);
   const [geoTiffProgress, setGeoTiffProgress] = useState(0);
   const [geoTiffError, setGeoTiffError] = useState<string | null>(null);
+  const [demCenterStatus, setDemCenterStatus] = useState<ReliefStatusFeedback | null>(null);
+  const [thematicLayerStatus, setThematicLayerStatus] = useState<ReliefStatusFeedback | null>(null);
 
   const [layerConfig, setLayerConfig] = useState<TerrainLayerConfig>(DEFAULT_LAYER_CONFIG);
   const [viewMode, setViewMode] = useState<TerrainMapViewMode>('2d');
@@ -68,8 +83,14 @@ export function useReliefAnalysis(
   const [activeTool, setActiveTool] = useState<TerrainInteractionTool>('point');
   const [circleRadiusM, setCircleRadiusM] = useState<number>(1500);
   const [draftVertices, setDraftVertices] = useState<Coordinates[]>([]);
-  const [fitBoundsTarget, setFitBoundsTarget] = useState<GeoBounds | null>(null);
+  const [fitBoundsTarget, setFitBoundsTarget] = useState<MapFitBoundsRequest | null>(null);
+  const fitRequestSeqRef = useRef<number>(0);
   const [vectorImportError, setVectorImportError] = useState<string | null>(null);
+
+  const onSelectCoordinatesRef = useRef(onSelectCoordinates);
+  useEffect(() => {
+    onSelectCoordinatesRef.current = onSelectCoordinates;
+  }, [onSelectCoordinates]);
 
   // Consulta puntual
   const [pointResult, setPointResult] = useState<PointMorphometryResult | null>(null);
@@ -324,62 +345,172 @@ export function useReliefAnalysis(
     setDraftVertices([]);
   }, []);
 
-  // Carga de archivo GeoTIFF local o URL COG
-  const handleUploadGeoTiff = useCallback(async (file: File) => {
-    setIsLoadingGeoTiff(true);
-    setGeoTiffProgress(5);
-    setGeoTiffError(null);
-    try {
-      const dem = await loadLocalGeoTiff(file, setGeoTiffProgress);
-      setLocalDem(dem);
+  const dispatchFitBounds = useCallback(
+    (
+      bounds: { north: number; south: number; east: number; west: number },
+      source: 'local-dem' | 'vector',
+      label?: string
+    ): MapFitBoundsRequest | null => {
+      const validation = validateWgs84Bounds(bounds);
+      if (!validation.valid || !validation.bounds) {
+        if (source === 'local-dem') {
+          setDemCenterStatus({
+            kind: 'error',
+            message: validation.error || 'Los límites WGS84 del MDE no son válidos.',
+          });
+        }
+        return null;
+      }
+      const nextRequest: MapFitBoundsRequest = {
+        bounds: { ...validation.bounds },
+        requestId: ++fitRequestSeqRef.current,
+        source,
+        label,
+      };
+      setFitBoundsTarget(nextRequest);
+      return nextRequest;
+    },
+    []
+  );
+
+  const centerOnDemDataset = useCallback(
+    (dem: LocalDemDataset, options?: { scroll?: boolean; updateMarker?: boolean }): boolean => {
+      const validation = validateWgs84Bounds(dem.wgs84Bounds);
+      if (!validation.valid || !validation.bounds || !validation.center) {
+        setDemCenterStatus({
+          kind: 'error',
+          message:
+            validation.error ||
+            'No se pudo centrar el mapa porque los límites WGS84 del GeoTIFF no son válidos.',
+        });
+        return false;
+      }
+
       setSourceType('local-geotiff');
-      setFitBoundsTarget({ ...dem.wgs84Bounds });
+      setDemCenterStatus({
+        kind: 'loading',
+        message: 'Centrando mapa en la extensión del MDE...',
+      });
+
+      // Si ninguna capa temática está activa, activar Hipsometría conservando paleta y opacidad
       setLayerConfig((prev) =>
         prev.activeLayer === 'none'
-          ? { ...prev, activeLayer: 'elevation', paletteId: 'imhof' }
+          ? {
+              ...prev,
+              activeLayer: 'elevation',
+            }
           : prev
       );
-    } catch (err) {
-      setGeoTiffError(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo leer el archivo GeoTIFF. Verifica que sea un MDE georreferenciado válido.'
+
+      // Actualizar marcador principal y coordenadas seleccionadas al centro del MDE
+      if (options?.updateMarker !== false && onSelectCoordinatesRef.current) {
+        onSelectCoordinatesRef.current({
+          lat: validation.center.lat,
+          lng: validation.center.lng,
+        });
+      }
+
+      // Emitir nueva solicitud con identificador único para garantizar re-centrado cada vez
+      const request = dispatchFitBounds(
+        validation.bounds,
+        'local-dem',
+        dem.metadata.fileName || dem.metadata.name
       );
-    } finally {
-      setIsLoadingGeoTiff(false);
+
+      if (!request) {
+        return false;
+      }
+
+      if (options?.scroll !== false) {
+        scrollToMainMapContainer();
+      }
+
+      return true;
+    },
+    [dispatchFitBounds]
+  );
+
+  const handleFitBoundsCompleted = useCallback((request: MapFitBoundsRequest) => {
+    if (request.source === 'local-dem') {
+      setDemCenterStatus({
+        kind: 'success',
+        message: 'MDE centrado correctamente.',
+      });
     }
   }, []);
 
-  const handleLoadCogUrl = useCallback(async (url: string) => {
-    setIsLoadingGeoTiff(true);
-    setGeoTiffProgress(5);
-    setGeoTiffError(null);
-    try {
-      const dem = await loadLocalGeoTiff(url, setGeoTiffProgress);
-      setLocalDem(dem);
-      setSourceType('local-geotiff');
-      setFitBoundsTarget({ ...dem.wgs84Bounds });
-      setLayerConfig((prev) =>
-        prev.activeLayer === 'none'
-          ? { ...prev, activeLayer: 'elevation', paletteId: 'imhof' }
-          : prev
-      );
-    } catch (err) {
-      setGeoTiffError(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo leer el COG remoto (verifica que el servidor permita CORS).'
-      );
-    } finally {
-      setIsLoadingGeoTiff(false);
+  const handleFitBoundsError = useCallback((message: string, request?: MapFitBoundsRequest) => {
+    if (!request || request.source === 'local-dem') {
+      setDemCenterStatus({
+        kind: 'error',
+        message,
+      });
     }
   }, []);
+
+  const handleThematicStatusChange = useCallback((status: ReliefStatusFeedback | null) => {
+    setThematicLayerStatus(status);
+  }, []);
+
+  // Carga de archivo GeoTIFF local o URL COG
+  const handleUploadGeoTiff = useCallback(
+    async (file: File) => {
+      setIsLoadingGeoTiff(true);
+      setGeoTiffProgress(5);
+      setGeoTiffError(null);
+      setDemCenterStatus(null);
+      setThematicLayerStatus(null);
+      try {
+        const dem = await loadLocalGeoTiff(file, setGeoTiffProgress);
+        setLocalDem(dem);
+        centerOnDemDataset(dem, { scroll: true, updateMarker: true });
+      } catch (err) {
+        setGeoTiffError(
+          err instanceof Error
+            ? err.message
+            : 'No se pudo leer el archivo GeoTIFF. Verifica que sea un MDE georreferenciado válido.'
+        );
+      } finally {
+        setIsLoadingGeoTiff(false);
+      }
+    },
+    [centerOnDemDataset]
+  );
+
+  const handleLoadCogUrl = useCallback(
+    async (url: string) => {
+      setIsLoadingGeoTiff(true);
+      setGeoTiffProgress(5);
+      setGeoTiffError(null);
+      setDemCenterStatus(null);
+      setThematicLayerStatus(null);
+      try {
+        const dem = await loadLocalGeoTiff(url, setGeoTiffProgress);
+        setLocalDem(dem);
+        centerOnDemDataset(dem, { scroll: true, updateMarker: true });
+      } catch (err) {
+        setGeoTiffError(
+          err instanceof Error
+            ? err.message
+            : 'No se pudo leer el COG remoto (verifica que el servidor permita CORS).'
+        );
+      } finally {
+        setIsLoadingGeoTiff(false);
+      }
+    },
+    [centerOnDemDataset]
+  );
 
   const handleFitToLocalDem = useCallback(() => {
-    if (localDem) {
-      setFitBoundsTarget({ ...localDem.wgs84Bounds });
+    if (!localDem) {
+      setDemCenterStatus({
+        kind: 'error',
+        message: 'No hay ningún archivo GeoTIFF/MDE cargado para centrar el mapa.',
+      });
+      return;
     }
-  }, [localDem]);
+    centerOnDemDataset(localDem, { scroll: true, updateMarker: true });
+  }, [localDem, centerOnDemDataset]);
 
   // Manejo de clics en el mapa durante herramientas de dibujo
   const handleReliefMapClick = useCallback(
@@ -452,17 +583,21 @@ export function useReliefAnalysis(
       try {
         const parsed = await parseImportedVectorFile(file);
         if (parsed.surface) {
-          setFitBoundsTarget({ ...parsed.surface.bounds });
+          dispatchFitBounds(parsed.surface.bounds, 'vector', file.name);
           void executeSurfaceAnalysis(parsed.surface);
         } else if (parsed.profileVertices && parsed.profileVertices.length >= 2) {
           const lats = parsed.profileVertices.map((v) => v.lat);
           const lngs = parsed.profileVertices.map((v) => v.lng);
-          setFitBoundsTarget({
-            north: Math.max(...lats),
-            south: Math.min(...lats),
-            east: Math.max(...lngs),
-            west: Math.min(...lngs),
-          });
+          dispatchFitBounds(
+            {
+              north: Math.max(...lats),
+              south: Math.min(...lats),
+              east: Math.max(...lngs),
+              west: Math.min(...lngs),
+            },
+            'vector',
+            file.name
+          );
           void executeProfileAnalysis(parsed.profileVertices);
         }
       } catch (err) {
@@ -473,7 +608,7 @@ export function useReliefAnalysis(
         );
       }
     },
-    [executeSurfaceAnalysis, executeProfileAnalysis]
+    [dispatchFitBounds, executeSurfaceAnalysis, executeProfileAnalysis]
   );
 
   const handleHoverProfileSample = useCallback(
@@ -491,9 +626,14 @@ export function useReliefAnalysis(
     isLoadingGeoTiff,
     geoTiffProgress,
     geoTiffError,
+    demCenterStatus,
+    thematicLayerStatus,
     handleUploadGeoTiff,
     handleLoadCogUrl,
     handleFitToLocalDem,
+    handleFitBoundsCompleted,
+    handleFitBoundsError,
+    handleThematicStatusChange,
     layerConfig,
     handleLayerConfigChange,
     handleSelectLayer,

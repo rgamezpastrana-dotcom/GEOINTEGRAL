@@ -180,12 +180,6 @@ export default function App() {
   const [mapViewport, setMapViewport] = useState<MapViewportSnapshot>(viewportRef.current);
   const analysisRequestIdRef = useRef<number>(0);
 
-  const relief = useReliefAnalysis(
-    coordinates,
-    activeModule === 'relief',
-    mapViewport
-  );
-
   // Realiza el análisis integral de una coordenada geográfica de forma progresiva y con timeouts
   const performGeographicAnalysis = useCallback(
     async (coords: Coordinates, customName?: string) => {
@@ -295,6 +289,13 @@ export default function App() {
       void performGeographicAnalysis(coords);
     },
     [performGeographicAnalysis]
+  );
+
+  const relief = useReliefAnalysis(
+    coordinates,
+    activeModule === 'relief',
+    mapViewport,
+    handleCoordinatesChange
   );
 
   // Manejador de cálculo de ruta terrestre para una localidad específica
@@ -537,6 +538,11 @@ export default function App() {
             draftVertices: relief.draftVertices,
             profileHoverCoord: relief.profileHoverCoord,
             fitBoundsTarget: relief.fitBoundsTarget,
+            demCenterStatus: relief.demCenterStatus,
+            thematicLayerStatus: relief.thematicLayerStatus,
+            onFitBoundsCompleted: relief.handleFitBoundsCompleted,
+            onFitBoundsError: relief.handleFitBoundsError,
+            onThematicStatusChange: relief.handleThematicStatusChange,
             onReliefMapClick: relief.handleReliefMapClick,
             onReliefMapDoubleClick: relief.handleFinishDrawing,
             onFinishDrawing: relief.handleFinishDrawing,
@@ -595,6 +601,8 @@ export default function App() {
             isLoadingGeoTiff={relief.isLoadingGeoTiff}
             geoTiffProgress={relief.geoTiffProgress}
             geoTiffError={relief.geoTiffError}
+            demCenterStatus={relief.demCenterStatus}
+            thematicLayerStatus={relief.thematicLayerStatus}
             onUploadGeoTiff={relief.handleUploadGeoTiff}
             onLoadCogUrl={relief.handleLoadCogUrl}
             onFitToLocalDem={relief.handleFitToLocalDem}

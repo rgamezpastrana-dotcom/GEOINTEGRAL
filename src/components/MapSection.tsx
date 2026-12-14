@@ -25,6 +25,7 @@ import { HYPSOMETRIC_CSS_GRADIENT } from '../utils/hypsometricRenderer';
 import { LeafletMap, type LeafletReliefOverlayProps } from './LeafletMap';
 import { Terrain3DMap } from './terrain/Terrain3DMap';
 import type { MapViewportSnapshot } from '../utils/exportMapPng';
+import { MAIN_MAP_CONTAINER_ID } from '../hooks/useReliefAnalysis';
 import type {
   Terrain3DConfig,
   TerrainMapViewMode,
@@ -561,8 +562,59 @@ export const MapSection: React.FC<MapSectionProps> = ({
         </div>
       )}
 
-      {/* Contenedor del Mapa (2D Leaflet o 3D MapLibre GL JS sincronizados) */}
-      <div className="relative w-full h-[430px] sm:h-[490px] bg-slate-100">
+      {/* Barra de retroalimentación visible para centrado del MDE y generación de capas temáticas */}
+      {reliefProps &&
+        reliefProps.isReliefModuleActive &&
+        (reliefProps.demCenterStatus || reliefProps.thematicLayerStatus) && (
+          <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]">
+            {reliefProps.demCenterStatus && (
+              <div
+                className={`flex items-center gap-1.5 font-medium ${
+                  reliefProps.demCenterStatus.kind === 'error'
+                    ? 'text-rose-700'
+                    : reliefProps.demCenterStatus.kind === 'success'
+                      ? 'text-emerald-700'
+                      : 'text-slate-700'
+                }`}
+              >
+                {reliefProps.demCenterStatus.kind === 'loading' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 shrink-0" />
+                ) : reliefProps.demCenterStatus.kind === 'error' ? (
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                ) : (
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                )}
+                <span>{reliefProps.demCenterStatus.message}</span>
+              </div>
+            )}
+            {reliefProps.thematicLayerStatus && (
+              <div
+                className={`flex items-center gap-1.5 font-medium ${
+                  reliefProps.thematicLayerStatus.kind === 'error'
+                    ? 'text-rose-700'
+                    : reliefProps.thematicLayerStatus.kind === 'success'
+                      ? 'text-teal-700'
+                      : 'text-slate-700'
+                }`}
+              >
+                {reliefProps.thematicLayerStatus.kind === 'loading' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-600 shrink-0" />
+                ) : reliefProps.thematicLayerStatus.kind === 'error' ? (
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                ) : (
+                  <Check className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                )}
+                <span>{reliefProps.thematicLayerStatus.message}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+      {/* Contenedor del Mapa (proporción 16:9, 2D Leaflet o 3D MapLibre GL JS sincronizados) */}
+      <div
+        id={MAIN_MAP_CONTAINER_ID}
+        className="relative w-full aspect-video bg-slate-100 scroll-mt-4"
+      >
         {reliefProps && reliefProps.isReliefModuleActive && reliefProps.viewMode === '3d' ? (
           <Terrain3DMap
             center={center}
@@ -578,6 +630,10 @@ export const MapSection: React.FC<MapSectionProps> = ({
             profileVertices={reliefProps.profileVertices}
             draftVertices={reliefProps.draftVertices}
             profileHoverCoord={reliefProps.profileHoverCoord}
+            fitBoundsTarget={reliefProps.fitBoundsTarget}
+            onFitBoundsCompleted={reliefProps.onFitBoundsCompleted}
+            onFitBoundsError={reliefProps.onFitBoundsError}
+            onThematicStatusChange={reliefProps.onThematicStatusChange}
             onMapClick={(coord) => {
               if (reliefProps.activeTool !== 'point' && reliefProps.onReliefMapClick) {
                 reliefProps.onReliefMapClick(coord);

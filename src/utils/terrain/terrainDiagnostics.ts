@@ -552,3 +552,81 @@ export function assertPaddedRasterMatrixValid(
     }
   }
 }
+
+export interface Wgs84BoundsValidationResult {
+  valid: boolean;
+  bounds?: { north: number; south: number; east: number; west: number };
+  center?: { lat: number; lng: number };
+  error?: string;
+}
+
+/**
+ * Valida que una extensión geográfica esté expresada en coordenadas geográficas WGS84 válidas:
+ * - Valores numéricos finitos.
+ * - Latitudes en [-90, 90] con south < north.
+ * - Longitudes en [-180, 180] con west < east (conservando signo negativo en hemisferio occidental).
+ * - Área geográfica no degenerada.
+ */
+export function validateWgs84Bounds(
+  bounds: { north: number; south: number; east: number; west: number } | null | undefined
+): Wgs84BoundsValidationResult {
+  if (!bounds) {
+    return {
+      valid: false,
+      error: 'El MDE no contiene límites geográficos WGS84 disponibles.',
+    };
+  }
+
+  const { north, south, east, west } = bounds;
+  if (
+    !Number.isFinite(north) ||
+    !Number.isFinite(south) ||
+    !Number.isFinite(east) ||
+    !Number.isFinite(west)
+  ) {
+    return {
+      valid: false,
+      error: `Límites WGS84 no finitos (S=${south}, O=${west}, N=${north}, E=${east}).`,
+    };
+  }
+
+  if (south < -90 || north > 90 || west < -180 || east > 180) {
+    return {
+      valid: false,
+      error: `Coordenadas fuera del rango geográfico WGS84 [-90..90, -180..180] (S=${south.toFixed(4)}, O=${west.toFixed(4)}, N=${north.toFixed(4)}, E=${east.toFixed(4)}). Verifique el sistema de referencia espacial del GeoTIFF.`,
+    };
+  }
+
+  if (south >= north) {
+    return {
+      valid: false,
+      error: `Extensión latitudinal invertida o nula (Sur=${south.toFixed(5)}° >= Norte=${north.toFixed(5)}°).`,
+    };
+  }
+
+  if (west >= east) {
+    return {
+      valid: false,
+      error: `Extensión longitudinal invertida o nula (Oeste=${west.toFixed(5)}° >= Este=${east.toFixed(5)}°). Verifique el signo de las longitudes occidentales.`,
+    };
+  }
+
+  const latSpan = north - south;
+  const lngSpan = east - west;
+  if (latSpan < 1e-7 || lngSpan < 1e-7) {
+    return {
+      valid: false,
+      error: 'La extensión geográfica del MDE es demasiado pequeña o degenerada para encuadrar el mapa.',
+    };
+  }
+
+  const centerLat = (north + south) / 2;
+  const centerLng = (east + west) / 2;
+
+  return {
+    valid: true,
+    bounds: { north, south, east, west },
+    center: { lat: centerLat, lng: centerLng },
+  };
+}
+

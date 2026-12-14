@@ -45,6 +45,18 @@ export interface GeoBounds {
   west: number;
 }
 
+export interface MapFitBoundsRequest {
+  bounds: GeoBounds;
+  requestId: number;
+  source?: 'local-dem' | 'vector';
+  label?: string;
+}
+
+export interface ReliefStatusFeedback {
+  kind: 'info' | 'loading' | 'success' | 'error';
+  message: string;
+}
+
 export interface TerrainSourceMetadata {
   id: ElevationSourceType;
   name: string;

@@ -11,6 +11,9 @@ import {
 import type { Coordinates, OpenBasemapId } from '../../types';
 import type {
   ElevationSourceType,
+  GeoBounds,
+  MapFitBoundsRequest,
+  ReliefStatusFeedback,
   SurfaceGeometrySelection,
   Terrain3DConfig,
   TerrainInteractionTool,
@@ -19,8 +22,13 @@ import type {
 import { getBasemapDefinition, isWebGLSupported } from '../../config/basemaps';
 import { ensureMaplibreWorkerConfigured } from '../../utils/configureMaplibreWorker';
 import type { MapViewportSnapshot } from '../../utils/exportMapPng';
+import { renderHypsometricTilePngBuffer } from '../../utils/hypsometricRenderer';
 import type { LocalDemDataset } from '../../utils/terrain/geotiffLoader';
 import { renderThematicOverlayCanvas } from '../../utils/terrain/leafletTerrainOverlay';
+import {
+  formatDiagnosticError,
+  validateWgs84Bounds,
+} from '../../utils/terrain/terrainDiagnostics';
 import { AWS_TERRARIUM_URL_TEMPLATE } from '../../utils/terrain/terrariumTileStore';
 
 interface Terrain3DMapProps {
@@ -37,6 +45,10 @@ interface Terrain3DMapProps {
   profileVertices: Coordinates[];
   draftVertices: Coordinates[];
   profileHoverCoord: Coordinates | null;
+  fitBoundsTarget?: MapFitBoundsRequest | null;
+  onFitBoundsCompleted?: (request: MapFitBoundsRequest) => void;
+  onFitBoundsError?: (message: string, request?: MapFitBoundsRequest) => void;
+  onThematicStatusChange?: (status: ReliefStatusFeedback | null) => void;
   onMapClick: (coord: Coordinates) => void;
   onViewChange: (view: MapViewportSnapshot) => void;
   onExit3D: () => void;
@@ -46,6 +58,37 @@ const TERRAIN_SOURCE_ID = 'aws-terrarium-3d-dem';
 const THEMATIC_SOURCE_ID = 'relief-thematic-drape';
 const THEMATIC_LAYER_ID = 'relief-thematic-drape-layer';
 const VECTOR_SOURCE_ID = 'relief-vector-geoms';
+const HYPSOMETRIC_PROTOCOL = 'hypsometric';
+
+let hypsometricProtocolRegistered = false;
+
+function ensureHypsometricProtocolRegistered(): void {
+  if (hypsometricProtocolRegistered) return;
+  hypsometricProtocolRegistered = true;
+
+  maplibregl.addProtocol(HYPSOMETRIC_PROTOCOL, async (params, abortController) => {
+    const match = params.url.match(/^hypsometric:\/\/(\d+)\/(-?\d+)\/(-?\d+)/);
+    if (!match) {
+      throw new Error(`URL de tesela hipsométrica inválida: ${params.url}`);
+    }
+    const z = Number(match[1]);
+    const x = Number(match[2]);
+    const y = Number(match[3]);
+    const maxIndex = Math.pow(2, z);
+    if (!Number.isInteger(z) || !Number.isInteger(x) || !Number.isInteger(y) || y < 0 || y >= maxIndex) {
+      throw new Error(`Coordenadas de tesela hipsométrica fuera de rango: ${z}/${x}/${y}`);
+    }
+
+    const buffer = await renderHypsometricTilePngBuffer(
+      z,
+      x,
+      y,
+      AWS_TERRARIUM_URL_TEMPLATE,
+      abortController.signal
+    );
+    return { data: buffer };
+  });
+}
 
 function buildStyleForBasemap(mapType: OpenBasemapId): string | maplibregl.StyleSpecification {
   const def = getBasemapDefinition(mapType);
@@ -56,7 +99,43 @@ function buildStyleForBasemap(mapType: OpenBasemapId): string | maplibregl.Style
   const sources: Record<string, maplibregl.SourceSpecification> = {};
   const layers: maplibregl.LayerSpecification[] = [];
 
-  if (mapType === 'satellite' || mapType === 'hybrid') {
+  if (def.kind === 'hypsometric') {
+    // Renderizado idéntico a la vista 2D: rampa hipsométrica + sombreado analítico + curvas de nivel + EOX Overlay
+    ensureHypsometricProtocolRegistered();
+    layers.push({
+      id: 'topo-hypsometric-bg',
+      type: 'background',
+      paint: { 'background-color': '#f1f5f9' },
+    });
+    sources['topo-hypsometric'] = {
+      type: 'raster',
+      tiles: [`${HYPSOMETRIC_PROTOCOL}://{z}/{x}/{y}`],
+      tileSize: 256,
+      maxzoom: def.maxNativeZoom,
+      attribution: def.attributionText,
+    };
+    layers.push({
+      id: 'topo-hypsometric-layer',
+      type: 'raster',
+      source: 'topo-hypsometric',
+      paint: { 'raster-opacity': 1 },
+    });
+
+    if (def.overlayTileUrlTemplate) {
+      sources['topo-eox-overlay'] = {
+        type: 'raster',
+        tiles: [def.overlayTileUrlTemplate],
+        tileSize: 256,
+        maxzoom: def.overlayMaxNativeZoom ?? 14,
+      };
+      layers.push({
+        id: 'topo-eox-overlay-layer',
+        type: 'raster',
+        source: 'topo-eox-overlay',
+        paint: { 'raster-opacity': def.overlayOpacity ?? 0.78 },
+      });
+    }
+  } else if (mapType === 'satellite' || mapType === 'hybrid') {
     sources['s2-base'] = {
       type: 'raster',
       tiles: [
@@ -85,7 +164,6 @@ function buildStyleForBasemap(mapType: OpenBasemapId): string | maplibregl.Style
       });
     }
   } else {
-    // OSM o Topográfico (en 3D se usa OSM/toponimia + sombreado real 3D del terreno)
     sources['osm-base'] = {
       type: 'raster',
       tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
@@ -97,7 +175,7 @@ function buildStyleForBasemap(mapType: OpenBasemapId): string | maplibregl.Style
       id: 'osm-base-layer',
       type: 'raster',
       source: 'osm-base',
-      paint: { 'raster-opacity': mapType === 'topo' ? 0.85 : 1 },
+      paint: { 'raster-opacity': 1 },
     });
   }
 
@@ -113,9 +191,33 @@ function buildOverlayGeoJson(
   surfaceSelection: SurfaceGeometrySelection | null,
   profileVertices: Coordinates[],
   draftVertices: Coordinates[],
-  profileHoverCoord: Coordinates | null
+  profileHoverCoord: Coordinates | null,
+  demBounds: GeoBounds | null
 ): GeoJSON.FeatureCollection {
   const features: GeoJSON.Feature[] = [];
+
+  if (demBounds) {
+    const validation = validateWgs84Bounds(demBounds);
+    if (validation.valid && validation.bounds) {
+      const { west, south, east, north } = validation.bounds;
+      features.push({
+        type: 'Feature',
+        properties: { kind: 'dem-bounds' },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [
+            [
+              [west, south],
+              [east, south],
+              [east, north],
+              [west, north],
+              [west, south],
+            ],
+          ],
+        },
+      });
+    }
+  }
 
   if (surfaceSelection && surfaceSelection.rings.length > 0) {
     features.push({
@@ -180,6 +282,10 @@ export const Terrain3DMap: React.FC<Terrain3DMapProps> = ({
   profileVertices,
   draftVertices,
   profileHoverCoord,
+  fitBoundsTarget,
+  onFitBoundsCompleted,
+  onFitBoundsError,
+  onThematicStatusChange,
   onMapClick,
   onViewChange,
   onExit3D,
@@ -195,7 +301,14 @@ export const Terrain3DMap: React.FC<Terrain3DMapProps> = ({
   const onMapClickRef = useRef(onMapClick);
   const onViewChangeRef = useRef(onViewChange);
   const onTerrain3DConfigChangeRef = useRef(onTerrain3DConfigChange);
+  const onFitBoundsCompletedRef = useRef(onFitBoundsCompleted);
+  const onFitBoundsErrorRef = useRef(onFitBoundsError);
+  const onThematicStatusChangeRef = useRef(onThematicStatusChange);
   const exaggerationRef = useRef(terrain3DConfig.exaggeration);
+  const pitchRef = useRef(terrain3DConfig.pitch);
+  const bearingRef = useRef(terrain3DConfig.bearing);
+  const lastFitRequestIdRef = useRef<number>(fitBoundsTarget?.requestId ?? 0);
+  const suppressEaseToUntilRef = useRef<number>(0);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -210,8 +323,28 @@ export const Terrain3DMap: React.FC<Terrain3DMapProps> = ({
   }, [onTerrain3DConfigChange]);
 
   useEffect(() => {
+    onFitBoundsCompletedRef.current = onFitBoundsCompleted;
+  }, [onFitBoundsCompleted]);
+
+  useEffect(() => {
+    onFitBoundsErrorRef.current = onFitBoundsError;
+  }, [onFitBoundsError]);
+
+  useEffect(() => {
+    onThematicStatusChangeRef.current = onThematicStatusChange;
+  }, [onThematicStatusChange]);
+
+  useEffect(() => {
     exaggerationRef.current = terrain3DConfig.exaggeration;
   }, [terrain3DConfig.exaggeration]);
+
+  useEffect(() => {
+    pitchRef.current = terrain3DConfig.pitch;
+  }, [terrain3DConfig.pitch]);
+
+  useEffect(() => {
+    bearingRef.current = terrain3DConfig.bearing;
+  }, [terrain3DConfig.bearing]);
 
   const attachTerrainAndVectors = (map: maplibregl.Map) => {
     if (!map.getSource(TERRAIN_SOURCE_ID)) {
@@ -229,19 +362,9 @@ export const Terrain3DMap: React.FC<Terrain3DMapProps> = ({
       exaggeration: exaggerationRef.current,
     });
 
-    if (!map.getLayer('relief-3d-subtle-hillshade') && mapType === 'topo') {
-      map.addLayer({
-        id: 'relief-3d-subtle-hillshade',
-        type: 'hillshade',
-        source: TERRAIN_SOURCE_ID,
-        paint: {
-          'hillshade-exaggeration': 0.45,
-          'hillshade-shadow-color': '#334155',
-        },
-      });
-    }
-
     if (!map.getSource(VECTOR_SOURCE_ID)) {
+      const demBounds =
+        sourceType === 'local-geotiff' && localDem ? localDem.wgs84Bounds : null;
       map.addSource(VECTOR_SOURCE_ID, {
         type: 'geojson',
         data: buildOverlayGeoJson(
@@ -249,8 +372,32 @@ export const Terrain3DMap: React.FC<Terrain3DMapProps> = ({
           surfaceSelection,
           profileVertices,
           draftVertices,
-          profileHoverCoord
+          profileHoverCoord,
+          demBounds
         ),
+      });
+
+      map.addLayer({
+        id: 'relief-3d-dem-bounds-fill',
+        type: 'fill',
+        source: VECTOR_SOURCE_ID,
+        filter: ['==', ['get', 'kind'], 'dem-bounds'],
+        paint: {
+          'fill-color': '#0d9488',
+          'fill-opacity': 0.04,
+        },
+      });
+
+      map.addLayer({
+        id: 'relief-3d-dem-bounds-line',
+        type: 'line',
+        source: VECTOR_SOURCE_ID,
+        filter: ['==', ['get', 'kind'], 'dem-bounds'],
+        paint: {
+          'line-color': '#0f766e',
+          'line-width': 2.5,
+          'line-dasharray': [4, 3],
+        },
       });
 
       map.addLayer({
@@ -428,42 +575,108 @@ export const Terrain3DMap: React.FC<Terrain3DMapProps> = ({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReady) return;
+    const hasPendingFit = Boolean(
+      fitBoundsTarget && fitBoundsTarget.requestId !== lastFitRequestIdRef.current
+    );
+    if (hasPendingFit || Date.now() < suppressEaseToUntilRef.current) return;
     if (Math.abs(map.getPitch() - terrain3DConfig.pitch) > 2) {
       map.easeTo({ pitch: terrain3DConfig.pitch, duration: 200 });
     }
     if (Math.abs(map.getBearing() - terrain3DConfig.bearing) > 2) {
       map.easeTo({ bearing: terrain3DConfig.bearing, duration: 200 });
     }
-  }, [terrain3DConfig.pitch, terrain3DConfig.bearing, styleReady]);
+  }, [terrain3DConfig.pitch, terrain3DConfig.bearing, styleReady, fitBoundsTarget]);
 
-  // Sincronizar centro cuando cambia desde búsqueda o consulta puntual
+  // Sincronizar centro cuando cambia desde búsqueda o consulta puntual (sin sobrescribir fitBounds)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReady) return;
+    const hasPendingFit = Boolean(
+      fitBoundsTarget && fitBoundsTarget.requestId !== lastFitRequestIdRef.current
+    );
+    if (hasPendingFit || Date.now() < suppressEaseToUntilRef.current) return;
     const cur = map.getCenter();
     const dist = Math.hypot(cur.lat - center.lat, cur.lng - center.lng);
     if (dist > 0.005) {
       map.easeTo({ center: [center.lng, center.lat], duration: 450 });
     }
-  }, [center.lat, center.lng, styleReady]);
+  }, [center.lat, center.lng, styleReady, fitBoundsTarget]);
 
-  // Actualizar geometrías vectoriales en 3D
+  // Encuadre efectivo en 3D (MapLibre GL JS en orden [lng, lat]) para "Centrar en MDE" y vectores
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!fitBoundsTarget || !map || !styleReady) return;
+    if (fitBoundsTarget.requestId === lastFitRequestIdRef.current) return;
+
+    const validation = validateWgs84Bounds(fitBoundsTarget.bounds);
+    if (!validation.valid || !validation.bounds) {
+      lastFitRequestIdRef.current = fitBoundsTarget.requestId;
+      const errMsg =
+        validation.error ||
+        'No se pudo centrar la vista 3D: los límites WGS84 del MDE no son válidos.';
+      setTerrainNotice(errMsg);
+      onFitBoundsErrorRef.current?.(errMsg, fitBoundsTarget);
+      return;
+    }
+
+    lastFitRequestIdRef.current = fitBoundsTarget.requestId;
+    suppressEaseToUntilRef.current = Date.now() + 1400;
+
+    const { west, south, east, north } = validation.bounds;
+    try {
+      map.stop();
+      map.resize();
+      map.fitBounds(
+        [
+          [west, south],
+          [east, north],
+        ],
+        {
+          padding: 48,
+          maxZoom: 15,
+          pitch: pitchRef.current,
+          bearing: bearingRef.current,
+          duration: 700,
+        }
+      );
+      onFitBoundsCompletedRef.current?.(fitBoundsTarget);
+    } catch (err) {
+      console.error('Error al centrar el mapa 3D MapLibre en la extensión del MDE:', err);
+      const errMsg = `Error al centrar el mapa 3D en el MDE: ${formatDiagnosticError(err)}`;
+      setTerrainNotice(errMsg);
+      onFitBoundsErrorRef.current?.(errMsg, fitBoundsTarget);
+    }
+  }, [fitBoundsTarget, styleReady]);
+
+  // Actualizar geometrías vectoriales y perímetro del MDE en 3D
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReady) return;
     const src = map.getSource(VECTOR_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
     if (src) {
+      const demBounds =
+        sourceType === 'local-geotiff' && localDem ? localDem.wgs84Bounds : null;
       src.setData(
         buildOverlayGeoJson(
           center,
           surfaceSelection,
           profileVertices,
           draftVertices,
-          profileHoverCoord
+          profileHoverCoord,
+          demBounds
         )
       );
     }
-  }, [center, surfaceSelection, profileVertices, draftVertices, profileHoverCoord, styleReady]);
+  }, [
+    center,
+    surfaceSelection,
+    profileVertices,
+    draftVertices,
+    profileHoverCoord,
+    sourceType,
+    localDem,
+    styleReady,
+  ]);
 
   // Drapear capa temática activa (AWS Terrarium o GeoTIFF local) sobre la malla 3D
   useEffect(() => {
@@ -471,16 +684,13 @@ export const Terrain3DMap: React.FC<Terrain3DMapProps> = ({
     if (!map || !styleReady) return;
 
     const removeThematicDrape = () => {
-      try {
-        if (map.getLayer(THEMATIC_LAYER_ID)) map.removeLayer(THEMATIC_LAYER_ID);
-        if (map.getSource(THEMATIC_SOURCE_ID)) map.removeSource(THEMATIC_SOURCE_ID);
-      } catch {
-        // ignorar
-      }
+      if (map.getLayer(THEMATIC_LAYER_ID)) map.removeLayer(THEMATIC_LAYER_ID);
+      if (map.getSource(THEMATIC_SOURCE_ID)) map.removeSource(THEMATIC_SOURCE_ID);
     };
 
     if (layerConfig.activeLayer === 'none' || !terrain3DConfig.drapeThematicLayer) {
       removeThematicDrape();
+      onThematicStatusChangeRef.current?.(null);
       return;
     }
 
@@ -493,18 +703,34 @@ export const Terrain3DMap: React.FC<Terrain3DMapProps> = ({
         if (activeAbort) activeAbort.abort();
         activeAbort = new AbortController();
         setIsDraping(true);
+        onThematicStatusChangeRef.current?.({
+          kind: 'loading',
+          message: 'Generando capa temática...',
+        });
 
         try {
           const b = map.getBounds();
-          const targetBounds =
-            sourceType === 'local-geotiff' && localDem
-              ? localDem.wgs84Bounds
-              : {
-                  north: Math.min(84, b.getNorth()),
-                  south: Math.max(-84, b.getSouth()),
-                  east: Math.min(179.9, b.getEast()),
-                  west: Math.max(-179.9, b.getWest()),
-                };
+          let targetBounds: GeoBounds;
+
+          if (sourceType === 'local-geotiff' && localDem) {
+            const validation = validateWgs84Bounds(localDem.wgs84Bounds);
+            if (!validation.valid || !validation.bounds) {
+              const errMsg =
+                validation.error ||
+                'No se pudo generar la capa temática 3D: límites WGS84 del GeoTIFF inválidos.';
+              setTerrainNotice(errMsg);
+              onThematicStatusChangeRef.current?.({ kind: 'error', message: errMsg });
+              return;
+            }
+            targetBounds = validation.bounds;
+          } else {
+            targetBounds = {
+              north: Math.min(84, b.getNorth()),
+              south: Math.max(-84, b.getSouth()),
+              east: Math.min(179.9, b.getEast()),
+              west: Math.max(-179.9, b.getWest()),
+            };
+          }
 
           const rendered = await renderThematicOverlayCanvas(
             targetBounds,
@@ -515,7 +741,16 @@ export const Terrain3DMap: React.FC<Terrain3DMapProps> = ({
             activeAbort.signal
           );
 
-          if (!rendered || activeAbort.signal.aborted || !mapRef.current) return;
+          if (activeAbort.signal.aborted || !mapRef.current) return;
+          if (!rendered) {
+            if (sourceType === 'local-geotiff') {
+              const errMsg =
+                'No se encontraron valores de elevación válidos en el GeoTIFF para generar la capa temática 3D.';
+              setTerrainNotice(errMsg);
+              onThematicStatusChangeRef.current?.({ kind: 'error', message: errMsg });
+            }
+            return;
+          }
 
           const coords: [
             [number, number],
@@ -544,9 +779,11 @@ export const Terrain3DMap: React.FC<Terrain3DMapProps> = ({
               url: rendered.dataUrl,
               coordinates: coords,
             });
-            const beforeLayer = map.getLayer('relief-3d-surface-fill')
-              ? 'relief-3d-surface-fill'
-              : undefined;
+            const beforeLayer = map.getLayer('relief-3d-dem-bounds-fill')
+              ? 'relief-3d-dem-bounds-fill'
+              : map.getLayer('relief-3d-surface-fill')
+                ? 'relief-3d-surface-fill'
+                : undefined;
             map.addLayer(
               {
                 id: THEMATIC_LAYER_ID,
@@ -560,8 +797,20 @@ export const Terrain3DMap: React.FC<Terrain3DMapProps> = ({
               beforeLayer
             );
           }
-        } catch {
-          // ignorar si fue abortado
+
+          onThematicStatusChangeRef.current?.({
+            kind: 'success',
+            message: 'Capa temática cargada correctamente.',
+          });
+        } catch (err) {
+          const isAborted =
+            activeAbort?.signal.aborted ||
+            (err instanceof DOMException && err.name === 'AbortError');
+          if (isAborted) return;
+          console.error('Error al drapear capa temática en vista 3D:', err);
+          const errMsg = `Error al generar la capa temática 3D: ${formatDiagnosticError(err)}`;
+          setTerrainNotice(errMsg);
+          onThematicStatusChangeRef.current?.({ kind: 'error', message: errMsg });
         } finally {
           setIsDraping(false);
         }

@@ -85,7 +85,7 @@ function tileYToLatRad(tileY: number, zoom: number): number {
  * con rampa hipsométrica desaturada, sombreado analítico suave (NW 315°) y curvas de nivel.
  */
 export function renderTerrariumTileToHypsometricCanvas(
-  sourceImg: HTMLImageElement,
+  sourceImg: CanvasImageSource,
   zoom: number,
   tileY: number,
   targetCanvas?: HTMLCanvasElement
@@ -310,6 +310,99 @@ export function createLeafletHypsometricLayer(
     keepBuffer: 2,
     updateWhenIdle: false,
   });
+}
+
+const HYPSOMETRIC_PNG_CACHE = new Map<string, ArrayBuffer>();
+const MAX_HYPSOMETRIC_PNG_CACHE = 128;
+
+function setCachedHypsometricPng(key: string, buffer: ArrayBuffer): void {
+  if (HYPSOMETRIC_PNG_CACHE.size >= MAX_HYPSOMETRIC_PNG_CACHE) {
+    const oldestKey = HYPSOMETRIC_PNG_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      HYPSOMETRIC_PNG_CACHE.delete(oldestKey);
+    }
+  }
+  HYPSOMETRIC_PNG_CACHE.set(key, buffer);
+}
+
+async function decodeBlobToCanvasImage(blob: Blob): Promise<{
+  image: CanvasImageSource;
+  cleanup: () => void;
+}> {
+  if (typeof createImageBitmap === 'function') {
+    const bitmap = await createImageBitmap(blob);
+    return {
+      image: bitmap,
+      cleanup: () => bitmap.close(),
+    };
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('No se pudo decodificar la tesela PNG Terrarium.'));
+    el.src = objectUrl;
+  });
+  return {
+    image: img,
+    cleanup: () => URL.revokeObjectURL(objectUrl),
+  };
+}
+
+/**
+ * Descarga una tesela DEM Terrarium y devuelve un PNG (ArrayBuffer) renderizado
+ * con el mismo motor hipsométrico + sombreado analítico + curvas de nivel que la vista 2D.
+ * Utilizado por el protocolo personalizado `hypsometric://` de MapLibre GL JS en modo 3D.
+ */
+export async function renderHypsometricTilePngBuffer(
+  z: number,
+  x: number,
+  y: number,
+  terrariumUrlTemplate: string,
+  signal?: AbortSignal
+): Promise<ArrayBuffer> {
+  const maxIndex = Math.pow(2, z);
+  const wrappedX = ((x % maxIndex) + maxIndex) % maxIndex;
+  const cacheKey = `${z}/${wrappedX}/${y}`;
+
+  const cached = HYPSOMETRIC_PNG_CACHE.get(cacheKey);
+  if (cached) {
+    return cached.slice(0);
+  }
+
+  const url = terrariumUrlTemplate
+    .replace('{z}', String(z))
+    .replace('{x}', String(wrappedX))
+    .replace('{y}', String(y));
+
+  const res = await fetch(url, { mode: 'cors', signal });
+  if (!res.ok) {
+    throw new Error(`Error HTTP ${res.status} al cargar tesela hipsométrica (${url})`);
+  }
+
+  const blob = await res.blob();
+  if (signal?.aborted) {
+    throw new DOMException('Solicitud de tesela hipsométrica abortada', 'AbortError');
+  }
+
+  const { image, cleanup } = await decodeBlobToCanvasImage(blob);
+  let canvas: HTMLCanvasElement;
+  try {
+    canvas = renderTerrariumTileToHypsometricCanvas(image, z, y);
+  } finally {
+    cleanup();
+  }
+
+  const pngBlob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((outBlob) => {
+      if (outBlob) resolve(outBlob);
+      else reject(new Error('No se pudo serializar la tesela hipsométrica a PNG.'));
+    }, 'image/png');
+  });
+
+  const buffer = await pngBlob.arrayBuffer();
+  setCachedHypsometricPng(cacheKey, buffer);
+  return buffer.slice(0);
 }
 
 /**
