@@ -6,6 +6,10 @@ import {
   MapViewportSnapshot,
   renderMapDataUrlForPdf,
 } from './exportMapPng';
+import {
+  OUT_OF_MEXICO_GARCIA_NOTICE,
+  isPointInMexicoTerritory,
+} from './climateAndElevation';
 
 export interface ClimatePdfMapContext {
   viewport: MapViewportSnapshot;
@@ -731,6 +735,31 @@ export async function exportClimateModuleToPdf300Dpi(
     doc.text(errLines, margin + 4, y + 11.5);
     y += boxH + 5;
   } else {
+    const isOutsideMexico =
+      climate.isMexicoTerritory === false ||
+      climate.doubleVerification?.isMexicoTerritory === false ||
+      !isPointInMexicoTerritory(report.coordinates.lat, report.coordinates.lng, report.country);
+
+    if (isOutsideMexico) {
+      const warnSub =
+        'El sistema Köppen modificado por Enriqueta García (UNAM / CONABIO / INEGI) fue calibrado exclusivamente para México. La fórmula inferior corresponde solo a la evaluación algorítmica de las reglas sobre la serie de reanálisis del sitio.';
+      const warnLines = doc.splitTextToSize(warnSub, contentWidth - 8);
+      const warnBoxH = warnLines.length * 3.5 + 10;
+      ensureSpace(warnBoxH + 4);
+      doc.setFillColor(255, 241, 242); // rose-50
+      doc.setDrawColor(244, 63, 94); // rose-500
+      doc.roundedRect(margin, y, contentWidth, warnBoxH, 2, 2, 'FD');
+      doc.setTextColor(159, 18, 57); // rose-800
+      doc.setFontSize(8.4);
+      doc.setFont('helvetica', 'bold');
+      doc.text(OUT_OF_MEXICO_GARCIA_NOTICE, margin + 4, y + 5.5);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.4);
+      doc.setTextColor(136, 19, 55);
+      doc.text(warnLines, margin + 4, y + 10);
+      y += warnBoxH + 4;
+    }
+
     // Banner de fórmula principal + balance bioclimático
     const descText = garcia?.detailedDescription || climate.description || '';
     const descLines = doc.splitTextToSize(descText, contentWidth - 8);

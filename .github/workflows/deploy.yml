@@ -27,6 +27,11 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Configurar Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -34,6 +39,12 @@ jobs:
 
       - name: Instalar dependencias
         run: bun install --frozen-lockfile
+
+      - name: Verificar tipos TypeScript
+        run: bun run lint
+
+      - name: Ejecutar pruebas cientificas automatizadas
+        run: npm test
 
       - name: Compilar aplicacion
         run: bun run build --base=/GEOINTEGRAL/

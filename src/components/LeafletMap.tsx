@@ -31,6 +31,7 @@ import { extractContoursForBounds } from '../utils/terrain/terrainService';
 
 import type {
   ConaguaBasinMatch,
+  GlofasDischargeData,
   HydroOverlayConfig,
   LocalHydroNetworkSummary,
   UserImportedHydroLayer,
@@ -41,6 +42,7 @@ export interface LeafletHydrologyOverlayProps {
   isHydrologyModuleActive: boolean;
   basinMatch: ConaguaBasinMatch | null;
   networkData: LocalHydroNetworkSummary | null;
+  dischargeData: GlofasDischargeData;
   searchRadiusKm: number;
   overlayConfig: HydroOverlayConfig;
   importedLayer: UserImportedHydroLayer | null;
@@ -1295,10 +1297,17 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     const group = L.layerGroup();
     const cfg = hydrologyProps.overlayConfig;
 
-    // 1. Polígono oficial de Cuenca Hidrológica CONAGUA (DOF 2020)
+    // 1. Polígono oficial de Cuenca Hidrológica CONAGUA (DOF 2023 / 2020, topología validada)
     if (cfg.showBasinPolygon && hydrologyProps.basinMatch) {
-      const { basin, region, rha } = hydrologyProps.basinMatch;
-      const isDisp = basin.clasif.toLowerCase().includes('con disponibilidad');
+      const {
+        basin,
+        region,
+        rha,
+        activeAvailability,
+        selectedYear,
+        identificationQualityLabel,
+      } = hydrologyProps.basinMatch;
+      const isDisp = activeAvailability.clasif.toLowerCase().includes('con disponibilidad');
       for (const poly of basin.polys) {
         const ringsLatLng: [number, number][][] = poly.map((ring) =>
           ring.map(([lng, lat]) => [lat, lng])
@@ -1311,11 +1320,49 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
           fillOpacity: 0.11,
         });
         layer.bindTooltip(
-          `<strong>Cuenca [${basin.id}] ${escapeHtmlSafe(basin.nom)}</strong><br/>${escapeHtmlSafe(region.code)} ${escapeHtmlSafe(region.name)} · RHA ${escapeHtmlSafe(rha.roman)}<br/>${escapeHtmlSafe(basin.clasif)}${basin.volDisp !== null ? ` (${basin.volDisp.toFixed(2)} hm³/año)` : ''}`,
+          `<strong>Cuenca [${basin.id}] ${escapeHtmlSafe(basin.nom)}</strong><br/>${escapeHtmlSafe(region.code)} ${escapeHtmlSafe(region.name)} · RHA ${escapeHtmlSafe(rha.roman)}<br/>DOF ${selectedYear}: ${escapeHtmlSafe(activeAvailability.clasif)}${activeAvailability.volDisp !== null ? ` (${activeAvailability.volDisp.toFixed(3)} hm³/año)` : ''}<br/><em>${escapeHtmlSafe(identificationQualityLabel)}</em>`,
           { sticky: true }
         );
         layer.addTo(group);
       }
+    }
+
+    // 1b. Celda efectiva GloFAS v4 (~0.05° × 0.05°)
+    if (
+      cfg.showGlofasCell &&
+      hydrologyProps.dischargeData?.cellBounds &&
+      hydrologyProps.dischargeData.gridLatitude !== null &&
+      hydrologyProps.dischargeData.gridLongitude !== null
+    ) {
+      const cb = hydrologyProps.dischargeData.cellBounds;
+      const d = hydrologyProps.dischargeData;
+      const cellRect = L.rectangle(
+        [
+          [cb.south, cb.west],
+          [cb.north, cb.east],
+        ],
+        {
+          color: '#d97706',
+          weight: 2,
+          dashArray: '6, 4',
+          fillColor: '#f59e0b',
+          fillOpacity: 0.1,
+        }
+      );
+      cellRect.bindTooltip(
+        `<strong>Celda efectiva GloFAS v4 (~0.05°)</strong><br/>Centro: ${d.gridLatitude.toFixed(3)}°, ${d.gridLongitude.toFixed(3)}°${d.distanceToGridKm !== null ? `<br/>Distancia al sitio: ${d.distanceToGridKm} km (${escapeHtmlSafe(d.bearingToGridCompass ?? '')})` : ''}${d.latestDischargeM3s !== null ? `<br/>Último caudal modelado: ${d.latestDischargeM3s} m³/s` : ''}`,
+        { sticky: true }
+      );
+      cellRect.addTo(group);
+
+      L.circleMarker([d.gridLatitude, d.gridLongitude], {
+        radius: 4.5,
+        color: '#ffffff',
+        weight: 1.5,
+        fillColor: '#d97706',
+        fillOpacity: 0.95,
+        interactive: false,
+      }).addTo(group);
     }
 
     // 2. Círculo de radio de búsqueda local
@@ -1331,48 +1378,101 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       }).addTo(group);
     }
 
-    // 3. Red hidrográfica local (OSM Overpass)
-    if (cfg.showOsmWaterways && hydrologyProps.networkData) {
-      for (const w of hydrologyProps.networkData.waterways) {
+    // 3. Red hidrográfica local (OSM Overpass — tramos recortados destacados dentro del radio)
+    if (
+      cfg.showOsmWaterways &&
+      hydrologyProps.networkData &&
+      hydrologyProps.networkData.waterwaysAvailable
+    ) {
+      const displayWaterways = hydrologyProps.networkData.waterways.slice(
+        0,
+        hydrologyProps.networkData.mapDisplayLimitWaterways
+      );
+      for (const w of displayWaterways) {
         const color =
           w.kind === 'river'
             ? '#1d4ed8'
-            : w.kind === 'canal' || w.kind === 'drain'
+            : w.kind === 'canal' || w.kind === 'drain' || w.kind === 'ditch'
               ? '#0d9488'
               : '#3b82f6';
-        const weight = w.kind === 'river' ? 3 : w.kind === 'stream' ? 1.8 : 2.2;
-        const line = L.polyline(w.geometry, {
-          color,
-          weight,
-          opacity: 0.85,
-          dashArray: w.intermittent === 'intermittent' ? '5, 4' : undefined,
-        });
-        line.bindPopup(
-          `<strong>${escapeHtmlSafe(w.name)}</strong><br/>Tipo: ${escapeHtmlSafe(w.kindLabel)}<br/>Longitud tramo: ${w.lengthKm} km · Dist.: ${w.distanceKm} km (${escapeHtmlSafe(w.bearingCompass)})`
-        );
-        line.addTo(group);
+        const weight =
+          w.kind === 'river'
+            ? 3
+            : w.kind === 'stream'
+              ? 1.8
+              : w.kind === 'ditch'
+                ? 1.5
+                : 2.2;
+        const popupHtml = `<strong>${escapeHtmlSafe(w.name)}</strong><br/>Tipo: ${escapeHtmlSafe(w.kindLabel)}<br/>Long. en círculo: <strong>${w.lengthInsideCircleKm} km</strong> (tramo OSM: ${w.totalOsmWayLengthKm} km)<br/>Dist. mín. segmento: ${w.distanceKm === 0 ? '0 km (atraviesa el punto)' : `${w.distanceKm} km (${escapeHtmlSafe(w.bearingCompass)})`}`;
+
+        // Referencia tenue del tramo completo fuera del círculo
+        if (w.totalOsmWayLengthKm > w.lengthInsideCircleKm + 0.05) {
+          L.polyline(w.geometry, {
+            color,
+            weight: Math.max(1.2, weight * 0.6),
+            opacity: 0.25,
+            dashArray: '4, 6',
+            interactive: false,
+          }).addTo(group);
+        }
+
+        // Segmentos recortados estrictamente al círculo de estudio
+        const segs = w.clippedSegments.length > 0 ? w.clippedSegments : [w.geometry];
+        for (const seg of segs) {
+          if (seg.length < 2) continue;
+          const line = L.polyline(seg, {
+            color,
+            weight,
+            opacity: 0.9,
+            dashArray:
+              w.intermittent === 'intermittent' || w.kind === 'ditch' ? '5, 4' : undefined,
+          });
+          line.bindPopup(popupHtml);
+          line.addTo(group);
+        }
       }
     }
 
-    // 4. Cuerpos de agua, lagos, lagunas y presas (OSM Overpass)
-    if (cfg.showOsmWaterBodies && hydrologyProps.networkData) {
-      for (const wb of hydrologyProps.networkData.waterBodies) {
+    // 4. Cuerpos de agua, humedales, lagos, lagunas y presas (OSM Overpass — multipolígonos con islas + cortinas lineales)
+    if (
+      cfg.showOsmWaterBodies &&
+      hydrologyProps.networkData &&
+      hydrologyProps.networkData.waterBodiesAvailable
+    ) {
+      const displayWaterBodies = hydrologyProps.networkData.waterBodies.slice(
+        0,
+        hydrologyProps.networkData.mapDisplayLimitWaterBodies
+      );
+      for (const wb of displayWaterBodies) {
         const isDam = wb.kind === 'dam' || wb.kind === 'reservoir';
-        const strokeColor = isDam ? '#b45309' : '#0e7490';
-        const fillColor = isDam ? '#f59e0b' : '#06b6d4';
-        const popupHtml = `<strong>${escapeHtmlSafe(wb.name)}</strong><br/>Categoría: ${escapeHtmlSafe(wb.kindLabel)}${
-          wb.areaHa !== null ? `<br/>Área aprox.: ${wb.areaHa.toLocaleString('es-MX')} ha` : ''
-        }<br/>Distancia: ${wb.distanceKm} km (${escapeHtmlSafe(wb.bearingCompass)})`;
+        const isWetland = wb.kind === 'wetland';
+        const strokeColor = isDam ? '#b45309' : isWetland ? '#047857' : '#0e7490';
+        const fillColor = isDam ? '#f59e0b' : isWetland ? '#10b981' : '#06b6d4';
+        const popupHtml = `<strong>${escapeHtmlSafe(wb.name)}</strong><br/>Categoría: ${escapeHtmlSafe(wb.kindLabel)} (${escapeHtmlSafe(wb.geometryKind)})${
+          wb.areaHa !== null
+            ? `<br/>Área neta: ${wb.areaHa.toLocaleString('es-MX')} ha${wb.islandCount > 0 ? ` (−${wb.holesAreaHa.toLocaleString('es-MX')} ha en ${wb.islandCount} isla${wb.islandCount > 1 ? 's' : ''})` : ''}`
+            : ''
+        }<br/>Dist. perímetro: ${wb.distanceToPerimeterKm === 0 ? '0 km (dentro)' : `${wb.distanceToPerimeterKm} km (${escapeHtmlSafe(wb.bearingCompass)})`}<br/>Dist. centro: ${wb.distanceToCenterKm} km`;
 
-        if (wb.rings.length > 0) {
-          const poly = L.polygon(wb.rings, {
+        if (wb.polygons.length > 0) {
+          for (const part of wb.polygons) {
+            const poly = L.polygon([part.outer, ...part.holes], {
+              color: strokeColor,
+              weight: 2,
+              fillColor,
+              fillOpacity: isWetland ? 0.25 : 0.35,
+            });
+            poly.bindPopup(popupHtml);
+            poly.addTo(group);
+          }
+        } else if (wb.geometryKind === 'LineString' && wb.lineGeometry && wb.lineGeometry.length >= 2) {
+          const line = L.polyline(wb.lineGeometry, {
             color: strokeColor,
-            weight: 2,
-            fillColor,
-            fillOpacity: 0.35,
+            weight: 4,
+            opacity: 0.95,
           });
-          poly.bindPopup(popupHtml);
-          poly.addTo(group);
+          line.bindPopup(popupHtml);
+          line.addTo(group);
         } else {
           const marker = L.circleMarker([wb.center.lat, wb.center.lng], {
             radius: isDam ? 6.5 : 5,
@@ -1437,11 +1537,13 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     hydrologyProps?.isHydrologyModuleActive,
     hydrologyProps?.basinMatch,
     hydrologyProps?.networkData,
+    hydrologyProps?.dischargeData,
     hydrologyProps?.searchRadiusKm,
     hydrologyProps?.overlayConfig.showBasinPolygon,
     hydrologyProps?.overlayConfig.showOsmWaterways,
     hydrologyProps?.overlayConfig.showOsmWaterBodies,
     hydrologyProps?.overlayConfig.showSearchRadius,
+    hydrologyProps?.overlayConfig.showGlofasCell,
     hydrologyProps?.importedLayer,
     center.lat,
     center.lng,

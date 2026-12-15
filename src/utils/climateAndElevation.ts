@@ -611,6 +611,50 @@ function areAdjacentClimateGroups(group1: string, group2: string): boolean {
   return pairs.some(([a, b]) => (group1 === a && group2 === b) || (group1 === b && group2 === a));
 }
 
+export const OUT_OF_MEXICO_GARCIA_NOTICE =
+  'SITIO FUERA DEL TERRITORIO DONDE EL SISTEMA ADAPTADO ES VÁLIDO';
+
+/**
+ * Determina si una coordenada se encuentra dentro del territorio mexicano donde
+ * es válido el sistema de clasificación climática de Köppen modificado por Enriqueta García.
+ * Combina el cuadro delimitador geográfico de México con el país devuelto por geocodificación
+ * inversa para descartar países vecinos dentro del mismo rectángulo (EE. UU., Guatemala, Belice, Cuba).
+ */
+export function isPointInMexicoTerritory(
+  lat: number,
+  lng: number,
+  country?: string | null
+): boolean {
+  const inMexicoBbox = lat >= 14.3 && lat <= 32.75 && lng >= -118.5 && lng <= -86.5;
+  if (!inMexicoBbox) return false;
+
+  if (typeof country === 'string' && country.trim().length > 0) {
+    const normalized = country
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+
+    const isGenericLabel =
+      normalized === 'internacional' ||
+      normalized === 'zona geografica' ||
+      normalized === 'n/a' ||
+      normalized === 'desconocido';
+
+    if (!isGenericLabel) {
+      return (
+        normalized === 'mexico' ||
+        normalized === 'mex' ||
+        normalized === 'mx' ||
+        normalized.includes('mexico') ||
+        normalized.includes('estados unidos mexicanos')
+      );
+    }
+  }
+
+  return true;
+}
+
 /**
  * Compara la normal OMM (1991–2020) calculada desde el reanálisis activo con la estación
  * más cercana del catálogo interno de referencia, separando estrictamente la coincidencia
@@ -626,9 +670,10 @@ export function buildReferenceStationComparison(
   station: StationVerification | null,
   lat: number,
   lng: number,
-  elevationMeters?: number | null
+  elevationMeters?: number | null,
+  country?: string | null
 ): DoubleVerificationData {
-  const isMexicoTerritory = lat >= 14.0 && lat <= 33.2 && lng >= -118.8 && lng <= -86.0;
+  const isMexicoTerritory = isPointInMexicoTerritory(lat, lng, country);
   const primaryGroupCode = extractClimateGroupCode(primaryGarcia.formula);
 
   const zeroInventionDisclaimer =
@@ -753,7 +798,8 @@ export async function getClimateData(
   lat: number,
   lng: number,
   elevationMeters?: number | null,
-  localityName?: string
+  localityName?: string,
+  country?: string | null
 ): Promise<ClimateData> {
   try {
     // 0. Verificar caché de sesión para la celda espacial (~2 km)
@@ -812,8 +858,11 @@ export async function getClimateData(
       sourceMetadata
     );
 
-    // 5. Búsqueda de estación más cercana en el catálogo interno de referencia
-    const nearestStation = findNearestMexicanStation(lat, lng, elevationMeters);
+    // 5. Verificar pertenencia al territorio mexicano y buscar estación cercana del catálogo interno
+    const isMexicoTerritory = isPointInMexicoTerritory(lat, lng, country);
+    const nearestStation = isMexicoTerritory
+      ? findNearestMexicanStation(lat, lng, elevationMeters)
+      : null;
 
     // 6. Comparación climática con estación de referencia (categórica y cuantitativa, sin puntajes arbitrarios)
     const doubleVerification = buildReferenceStationComparison(
@@ -825,7 +874,8 @@ export async function getClimateData(
       nearestStation,
       lat,
       lng,
-      elevationMeters
+      elevationMeters,
+      country
     );
 
     const { climateType, description } = classifyGeneralClimate(annualMean, annualPrecip, lat);
@@ -842,6 +892,7 @@ export async function getClimateData(
       garcia,
       doubleVerification,
       sourceMetadata,
+      isMexicoTerritory,
       stationNote: garcia.stationSiteNote,
       status: 'success',
     };

@@ -7,14 +7,32 @@ import { MEXICAN_CLIMATE_STATIONS } from '../src/data/mexicoStations';
 import type { ClimateSourceMetadata, MonthlyClimate, StationVerification } from '../src/types';
 import type { ConaguaBasinsDataset } from '../src/types/hydrology';
 import type { PolygonWithHoles, SurfaceRasterExportSnapshot } from '../src/types/terrain';
-import { buildReferenceStationComparison } from '../src/utils/climateAndElevation';
+import {
+  OUT_OF_MEXICO_GARCIA_NOTICE,
+  buildReferenceStationComparison,
+  isPointInMexicoTerritory,
+} from '../src/utils/climateAndElevation';
 import { classifyEnriquetaGarcia } from '../src/utils/enriquetaGarcia';
 import { toUTM } from '../src/utils/geo';
 import {
+  MAX_MAP_DISPLAY_WATERWAYS,
+  OVERPASS_CLIENT_TIMEOUT_MS,
+  OVERPASS_ENDPOINTS,
+  OVERPASS_SERVER_TIMEOUT_SEC,
+  buildHydrologyCsvText,
+  buildHydrologyGeoJson,
+  buildWaterBodiesOverpassQuery,
+  buildWaterwaysOverpassQuery,
+  clipPolylineToCircle,
   computePolylineLengthKm,
   computeRingAreaHa,
   findConaguaBasinAtPoint,
+  getWgs84MetersPerDeg,
+  parseGlofasApiResponse,
   parseOverpassHydroResponse,
+  pointToPolylineDistanceKm,
+  validateBasinTopology,
+  validateOverpassPayload,
 } from '../src/utils/hydrology/hydrologyService';
 import {
   buildGeoTiffMetadataForSnapshot,
@@ -887,6 +905,32 @@ describe('8. Climatología — Reglas de Enriqueta García (2004) y comparación
     assertClose(withSt.quantitativeComparison?.precipDiffMm, -20, 1e-6, 'ΔP en mm');
     assertClose(withSt.quantitativeComparison?.precipDiffPct, -2.5, 1e-6, 'ΔP en %');
   });
+
+  it('detecta sitios fuera de México (incluidos países limítrofes en el mismo bbox) y emite la leyenda de invalidez territorial de Enriqueta García', () => {
+    assert.equal(
+      OUT_OF_MEXICO_GARCIA_NOTICE,
+      'SITIO FUERA DEL TERRITORIO DONDE EL SISTEMA ADAPTADO ES VÁLIDO'
+    );
+
+    // Sitios dentro de México
+    assert.equal(isPointInMexicoTerritory(19.4326, -99.1332, 'México'), true);
+    assert.equal(isPointInMexicoTerritory(19.5438, -96.9102, 'Mexico'), true);
+    assert.equal(isPointInMexicoTerritory(32.5149, -117.0382, 'MEX'), true);
+    assert.equal(isPointInMexicoTerritory(21.1619, -86.8515, 'México'), true);
+    assert.equal(isPointInMexicoTerritory(19.4326, -99.1332, 'Internacional'), true);
+
+    // Sitios fuera del cuadro delimitador
+    assert.equal(isPointInMexicoTerritory(40.4168, -3.7038, 'España'), false);
+    assert.equal(isPointInMexicoTerritory(48.8566, 2.3522, 'Francia'), false);
+    assert.equal(isPointInMexicoTerritory(-12.0464, -77.0428, 'Perú'), false);
+    assert.equal(isPointInMexicoTerritory(40.4168, -3.7038, null), false);
+
+    // Países limítrofes cuyas coordenadas caen dentro del rectángulo geográfico de México
+    assert.equal(isPointInMexicoTerritory(14.6349, -90.5069, 'Guatemala'), false);
+    assert.equal(isPointInMexicoTerritory(17.251, -88.759, 'Belice'), false);
+    assert.equal(isPointInMexicoTerritory(31.7619, -106.485, 'Estados Unidos'), false);
+    assert.equal(isPointInMexicoTerritory(23.1136, -82.3666, 'Cuba'), false);
+  });
 });
 
 // ===========================================================================
@@ -986,77 +1030,435 @@ describe('9. Exportación GeoTIFF — GeoKeys proyectados reales y reproyección
 });
 
 // ===========================================================================
-// 10. MÓDULO HIDROLÓGICO — CUENCAS CONAGUA (DOF 2020) Y RED OVERPASS
+// 10. MÓDULO HIDROLÓGICO — CONAGUA (DOF 2023/2020), TOPOLOGÍA, OVERPASS Y GLOFAS
 // ===========================================================================
-describe('10. Hidrología — Identificación de RH, RHA y Cuencas CONAGUA (DOF 2020) y red local', () => {
+describe('10. Hidrología — CONAGUA (DOF 2023 y 2020), topología, recorte, multipolígonos y GloFAS', () => {
   const datasetPath = path.resolve(process.cwd(), 'public/data/conagua_cuencas_2020.json');
   const dataset = JSON.parse(fs.readFileSync(datasetPath, 'utf-8')) as ConaguaBasinsDataset;
 
-  it('el catálogo CONAGUA DOF 2020 contiene las 757 cuencas, 37 RH y 13 RHA', () => {
+  it('el catálogo CONAGUA contiene 757 cuencas, 37 RH, 13 RHA y ediciones completas DOF 2023 y DOF 2020 con selector de año', () => {
     assert.equal(dataset.basins.length, 757, '757 cuencas oficiales CONAGUA');
     const uniqueRh = new Set(dataset.basins.map((b) => b.rh));
     const uniqueRha = new Set(dataset.basins.map((b) => b.rhaId));
     assert.equal(uniqueRh.size, 37, '37 Regiones Hidrológicas oficiales');
     assert.equal(uniqueRha.size, 13, '13 Regiones Hidrológico-Administrativas oficiales');
+
+    // Verificar cobertura completa de ambas ediciones (2020 histórica y 2023 vigente)
+    let count2020 = 0;
+    let count2023 = 0;
+    for (const b of dataset.basins) {
+      if (b.availabilityByYear?.['2020']) count2020 += 1;
+      if (b.availabilityByYear?.['2023']) count2023 += 1;
+    }
+    assert.equal(count2020, 757, '757/757 cuencas con referencia histórica DOF 21 sep 2020');
+    assert.equal(count2023, 757, '757/757 cuencas con disponibilidad vigente DOF 28 dic 2023');
+
+    // Verificar cambio real oficial en Tijuana (0101): +7.492 (2020) -> -3.880 (2023)
+    const tj2023 = findConaguaBasinAtPoint({ lat: 32.5149, lng: -117.0382 }, dataset, 2023);
+    const tj2020 = findConaguaBasinAtPoint({ lat: 32.5149, lng: -117.0382 }, dataset, 2020);
+    assert.ok(tj2023 && tj2020, 'Tijuana debe identificarse en ambas ediciones');
+    assert.equal(tj2023.basin.id, 101);
+    assert.equal(tj2023.selectedYear, 2023);
+    assert.equal(tj2020.selectedYear, 2020);
+    assertClose(tj2020.activeAvailability.volDisp, 7.492, 0.002, 'Tijuana DOF 2020');
+    assertClose(tj2023.activeAvailability.volDisp, -3.88, 0.002, 'Tijuana DOF 2023');
+    assert.ok(
+      tj2023.activeAvailability.clasif.toLowerCase().includes('sin disponibilidad'),
+      'Tijuana pasó a déficit en DOF 2023'
+    );
   });
 
-  it('identifica correctamente RH, RHA, Cuenca y disponibilidad en ciudades de referencia y retorna null fuera de México', () => {
-    const cdmx = findConaguaBasinAtPoint({ lat: 19.4326, lng: -99.1332 }, dataset);
-    assert.ok(cdmx, 'CDMX debe coincidir con cuenca oficial');
+  it('valida topológicamente las 757 cuencas CONAGUA con 0 geometrías inválidas y MultiPolygons preservados', () => {
+    const invalidBasins: Array<{ id: number; issues: string[] }> = [];
+    let multiPolygonCount = 0;
+    let totalPolygons = 0;
+    for (const b of dataset.basins) {
+      totalPolygons += b.polys.length;
+      if (b.polys.length > 1) multiPolygonCount += 1;
+      const issues = validateBasinTopology(b);
+      if (issues.length > 0) {
+        invalidBasins.push({ id: b.id, issues });
+      }
+    }
+    assert.equal(
+      invalidBasins.length,
+      0,
+      `Se esperaban 0 geometrías inválidas, encontradas ${invalidBasins.length}: ${JSON.stringify(invalidBasins.slice(0, 5))}`
+    );
+    assert.ok(multiPolygonCount >= 1 && totalPolygons > 757, 'Deben preservarse las cuencas MultiPolygon');
+    assert.ok(dataset.topologyAudit, 'Debe documentar metadatos de auditoría topológica');
+    assert.equal(dataset.topologyAudit?.invalidGeometriesCount, 0);
+    assert.equal(dataset.topologyAudit?.totalPolygons, totalPolygons);
+  });
+
+  it('distingue pertenencia geométrica efectiva, aproximación limítrofe (≤2 km) y puntos fuera de México (null)', () => {
+    const cdmx = findConaguaBasinAtPoint({ lat: 19.4326, lng: -99.1332 }, dataset, 2023);
+    assert.ok(cdmx);
     assert.equal(cdmx.region.code, 'RH26');
     assert.equal(cdmx.rha.roman, 'XIII');
     assert.equal(cdmx.basin.id, 2670);
+    assert.equal(cdmx.identificationQuality, 'exact_containment');
+    assert.equal(cdmx.isApproximateAssignment, false);
+    assert.equal(cdmx.distanceToBoundaryKm, 0);
 
-    const xalapa = findConaguaBasinAtPoint({ lat: 19.5438, lng: -96.9102 }, dataset);
-    assert.ok(xalapa, 'Xalapa debe coincidir con cuenca oficial');
-    assert.equal(xalapa.region.code, 'RH28');
-    assert.equal(xalapa.rha.roman, 'X');
-    assert.equal(xalapa.basin.id, 2813);
+    // Punto sintético a ~0.5 km fuera de una cuenca pequeña sintética -> aproximación limítrofe explícita
+    const syntheticDataset: ConaguaBasinsDataset = {
+      ...dataset,
+      basins: [
+        {
+          id: 9999,
+          rh: 26,
+          nom: 'Cuenca Prueba',
+          rhaId: 13,
+          rhaNom: 'Aguas del Valle de México',
+          subId: 9999,
+          subNom: 'Cuenca Prueba',
+          clasif: 'Con disponibilidad',
+          volDisp: 10,
+          areaKm2: 100,
+          perimKm: 40,
+          fechaDof: '28/12/2023',
+          ano: 2023,
+          nota: '',
+          bbox: [-99.1, 19.0, -99.0, 19.1],
+          polys: [
+            [
+              [
+                [-99.1, 19.0],
+                [-99.0, 19.0],
+                [-99.0, 19.1],
+                [-99.1, 19.1],
+                [-99.1, 19.0],
+              ],
+            ],
+          ],
+        },
+      ],
+    };
 
-    const mty = findConaguaBasinAtPoint({ lat: 25.6866, lng: -100.3161 }, dataset);
-    assert.ok(mty, 'Monterrey debe coincidir con cuenca oficial');
-    assert.equal(mty.region.code, 'RH24');
-    assert.equal(mty.basin.clasif, 'Sin disponibilidad');
+    // A ~0.55 km al este del borde -99.0 (Δlng ≈ 0.005° en lat 19.05° -> ~525 m)
+    const borderNear = findConaguaBasinAtPoint({ lat: 19.05, lng: -98.995 }, syntheticDataset, 2023);
+    assert.ok(borderNear, 'Punto a 0.5 km del contorno debe devolverse como aproximación limítrofe explícita');
+    assert.equal(borderNear.identificationQuality, 'border_proximity_approx');
+    assert.equal(borderNear.isApproximateAssignment, true);
+    assert.ok(borderNear.distanceToBoundaryKm > 0.3 && borderNear.distanceToBoundaryKm < 0.8);
 
-    const outside = findConaguaBasinAtPoint({ lat: 40.4168, lng: -3.7038 }, dataset);
+    // Punto a > 5 km fuera -> NUNCA asignar silenciosamente
+    const farOut = findConaguaBasinAtPoint({ lat: 19.05, lng: -98.9 }, syntheticDataset, 2023);
+    assert.equal(farOut, null, 'Punto a >2 km fuera de límites no debe recibir cuenca');
+
+    // Punto fuera de México en el catálogo completo -> null
+    const outside = findConaguaBasinAtPoint({ lat: 40.4168, lng: -3.7038 }, dataset, 2023);
     assert.equal(outside, null, 'Coordenada fuera de México no debe inventar cuenca CONAGUA');
   });
 
-  it('procesa correctamente corrientes, cuerpos de agua/presas, longitudes y áreas de Overpass', () => {
+  it('recorta exactamente una corriente recta que cruza un círculo de 1 km de radio (L = 2 km, densidad = 2/π)', () => {
+    const center = { lat: 19.5, lng: -99.0 };
+    const { mPerDegLng } = getWgs84MetersPerDeg(center.lat);
+    // Corriente recta horizontal de 6 km (−3 km a +3 km respecto al centro)
+    const halfSpanDeg = 3000 / mPerDegLng;
+    const straightLine: [number, number][] = [
+      [center.lat, center.lng - halfSpanDeg],
+      [center.lat, center.lng + halfSpanDeg],
+    ];
+
+    const clipped = clipPolylineToCircle(straightLine, center, 1.0);
+    assert.equal(clipped.clippedSegments.length, 1);
+    assertClose(clipped.clippedLengthKm, 2.0, 0.015, 'longitud recortada dentro de círculo r=1 km debe ser 2.0 km');
+
     const summary = parseOverpassHydroResponse(
       [
         {
           type: 'way',
-          id: 101,
+          id: 5001,
+          tags: { waterway: 'river', name: 'Río Recto Test' },
+          geometry: straightLine.map(([lat, lon]) => ({ lat, lon })),
+        },
+      ],
+      center,
+      1.0,
+      'https://overpass-api.de/api/interpreter'
+    );
+
+    assert.equal(summary.waterways.length, 1);
+    assertClose(summary.waterways[0].lengthInsideCircleKm, 2.0, 0.015, 'lengthInsideCircleKm = 2.0 km');
+    assertClose(summary.waterways[0].totalOsmWayLengthKm, 6.0, 0.03, 'totalOsmWayLengthKm = 6.0 km');
+    assert.notEqual(summary.totalWaterwayLengthKm, null);
+    assert.notEqual(summary.estimatedDrainageDensityKmPerKm2, null);
+    assertClose(summary.totalWaterwayLengthKm as number, 2.0, 0.015, 'totalWaterwayLengthKm = 2.0 km');
+    assertClose(
+      summary.estimatedDrainageDensityKmPerKm2 as number,
+      2 / Math.PI,
+      0.01,
+      'densidad de drenaje = 2 / π ≈ 0.637 km/km²'
+    );
+  });
+
+  it('calcula distancia exacta punto-segmento = 0 cuando la corriente atraviesa el sitio (aunque los vértices estén lejos)', () => {
+    const origin = { lat: 19.5, lng: -99.0 };
+    const crossingLine: [number, number][] = [
+      [19.45, -99.0], // ~5.5 km al Sur
+      [19.55, -99.0], // ~5.5 km al Norte
+    ];
+
+    const d = pointToPolylineDistanceKm(origin, crossingLine);
+    assertClose(d.distanceKm, 0, 1e-6, 'distancia punto-segmento debe ser 0 exacto');
+
+    const summary = parseOverpassHydroResponse(
+      [
+        {
+          type: 'way',
+          id: 5002,
+          tags: { waterway: 'stream', name: 'Arroyo Central' },
+          geometry: crossingLine.map(([lat, lon]) => ({ lat, lon })),
+        },
+      ],
+      origin,
+      5,
+      'https://overpass-api.de/api/interpreter'
+    );
+
+    assert.equal(summary.waterways[0].distanceKm, 0, 'distanceKm debe ser 0 cuando atraviesa el punto');
+    assert.equal(summary.waterways[0].bearingCompass, 'Cruza sitio');
+  });
+
+  it('reconstruye multipolígonos OSM con isla interior (outer + inner), resta su área y separa distancia a perímetro vs. centro', () => {
+    const center = { lat: 19.5, lng: -99.0 };
+    const { mPerDegLat, mPerDegLng } = getWgs84MetersPerDeg(center.lat);
+    // Lago cuadrado de 2 km × 2 km (400 ha) con isla interior de 1 km × 1 km (100 ha) -> área neta = 300 ha
+    const dLatOuter = 1000 / mPerDegLat;
+    const dLngOuter = 1000 / mPerDegLng;
+    const dLatInner = 500 / mPerDegLat;
+    const dLngInner = 500 / mPerDegLng;
+
+    const lakeRelation = {
+      type: 'relation' as const,
+      id: 7001,
+      tags: { type: 'multipolygon', natural: 'water', water: 'lake', name: 'Lago con Isla' },
+      members: [
+        {
+          type: 'way' as const,
+          role: 'outer',
+          geometry: [
+            { lat: center.lat - dLatOuter, lon: center.lng - dLngOuter },
+            { lat: center.lat - dLatOuter, lon: center.lng + dLngOuter },
+            { lat: center.lat + dLatOuter, lon: center.lng + dLngOuter },
+            { lat: center.lat + dLatOuter, lon: center.lng - dLngOuter },
+            { lat: center.lat - dLatOuter, lon: center.lng - dLngOuter },
+          ],
+        },
+        {
+          type: 'way' as const,
+          role: 'inner',
+          geometry: [
+            { lat: center.lat - dLatInner, lon: center.lng - dLngInner },
+            { lat: center.lat - dLatInner, lon: center.lng + dLngInner },
+            { lat: center.lat + dLatInner, lon: center.lng + dLngInner },
+            { lat: center.lat + dLatInner, lon: center.lng - dLngInner },
+            { lat: center.lat - dLatInner, lon: center.lng - dLngInner },
+          ],
+        },
+      ],
+    };
+
+    // 1. Punto a 2 km al Este del centro (1 km fuera del borde Este del lago)
+    const outsideOrigin = { lat: center.lat, lng: center.lng + 2000 / mPerDegLng };
+    const sumOut = parseOverpassHydroResponse(
+      [lakeRelation],
+      outsideOrigin,
+      5,
+      'https://overpass-api.de/api/interpreter'
+    );
+    assert.equal(sumOut.waterBodies.length, 1);
+    const wbOut = sumOut.waterBodies[0];
+    assert.equal(wbOut.geometryKind, 'Polygon');
+    assert.equal(wbOut.islandCount, 1, 'debe registrar 1 isla/hueco');
+    assertClose(wbOut.grossAreaHa, 400, 4, 'área bruta ~400 ha');
+    assertClose(wbOut.holesAreaHa, 100, 2, 'área de isla ~100 ha');
+    assertClose(wbOut.areaHa, 300, 4, 'área neta = 400 - 100 = 300 ha');
+    assertClose(wbOut.distanceToPerimeterKm, 1.0, 0.03, 'distancia al perímetro ~1.0 km');
+    assertClose(wbOut.distanceToCenterKm, 2.0, 0.04, 'distancia al centro ~2.0 km');
+
+    // 2. Punto en el espejo de agua (750 m al Este del centro, entre la isla y el borde exterior)
+    const insideWaterOrigin = { lat: center.lat, lng: center.lng + 750 / mPerDegLng };
+    const sumIn = parseOverpassHydroResponse(
+      [lakeRelation],
+      insideWaterOrigin,
+      5,
+      'https://overpass-api.de/api/interpreter'
+    );
+    assert.equal(sumIn.waterBodies[0].distanceToPerimeterKm, 0, 'dentro del espejo de agua la distancia al perímetro es 0');
+    assert.ok(sumIn.waterBodies[0].distanceToCenterKm > 0.6, 'la distancia al centro sigue siendo positiva (~0.75 km)');
+
+    // 3. Punto parado sobre la isla interior (en el centro exacto): NO está en agua -> distancia al borde de la isla ~0.5 km
+    const onIsland = parseOverpassHydroResponse(
+      [lakeRelation],
+      center,
+      5,
+      'https://overpass-api.de/api/interpreter'
+    );
+    assertClose(onIsland.waterBodies[0].distanceToPerimeterKm, 0.5, 0.03, 'sobre la isla interior, dist. al agua ≈ 0.5 km');
+  });
+
+  it('conserva cortinas de presa abiertas (waterway=dam) como LineString y preserva MultiPolygons en GeoJSON', () => {
+    const center = { lat: 19.5, lng: -99.0 };
+    const summary = parseOverpassHydroResponse(
+      [
+        {
+          type: 'way',
+          id: 8001,
+          tags: { waterway: 'dam', name: 'Cortina Presa Madín' },
+          geometry: [
+            { lat: 19.501, lon: -99.002 },
+            { lat: 19.501, lon: -98.998 },
+          ],
+        },
+        {
+          type: 'relation',
+          id: 8002,
+          tags: { type: 'multipolygon', natural: 'water', water: 'reservoir', name: 'Sistema Bipartito' },
+          members: [
+            {
+              type: 'way',
+              role: 'outer',
+              geometry: [
+                { lat: 19.49, lon: -99.01 },
+                { lat: 19.49, lon: -99.005 },
+                { lat: 19.495, lon: -99.005 },
+                { lat: 19.495, lon: -99.01 },
+                { lat: 19.49, lon: -99.01 },
+              ],
+            },
+            {
+              type: 'way',
+              role: 'outer',
+              geometry: [
+                { lat: 19.505, lon: -99.01 },
+                { lat: 19.505, lon: -99.005 },
+                { lat: 19.51, lon: -99.005 },
+                { lat: 19.51, lon: -99.01 },
+                { lat: 19.505, lon: -99.01 },
+              ],
+            },
+          ],
+        },
+      ],
+      center,
+      5,
+      'https://overpass-api.de/api/interpreter'
+    );
+
+    const dam = summary.waterBodies.find((wb) => wb.id === 'way-8001');
+    const mp = summary.waterBodies.find((wb) => wb.id === 'relation-8002');
+    assert.ok(dam, 'debe incluir la cortina de presa');
+    assert.equal(dam.geometryKind, 'LineString', 'cortina abierta nunca debe convertirse en Polygon');
+    assert.equal(dam.polygons.length, 0);
+    assert.equal(dam.areaHa, null, 'una cortina lineal no tiene área poligonal');
+
+    assert.ok(mp, 'debe incluir el embalse MultiPolygon');
+    assert.equal(mp.geometryKind, 'MultiPolygon');
+    assert.equal(mp.polygons.length, 2);
+
+    const fc = buildHydrologyGeoJson(center, null, summary, null);
+    const damFeat = fc.features.find((f) => f.properties?.id === 'way-8001');
+    const mpFeat = fc.features.find((f) => f.properties?.id === 'relation-8002');
+    assert.equal(damFeat?.geometry.type, 'LineString', 'GeoJSON conserva cortina de presa como LineString');
+    assert.equal(mpFeat?.geometry.type, 'MultiPolygon', 'GeoJSON preserva geometría MultiPolygon');
+  });
+
+  it('maneja consultas sin datos (Overpass vacío y GloFAS todo null) sin fabricar ceros ni valores ficticios', () => {
+    const origin = { lat: 19.5, lng: -99.0 };
+    const emptyNet = parseOverpassHydroResponse([], origin, 5, 'https://overpass-api.de/api/interpreter');
+    assert.equal(emptyNet.waterways.length, 0);
+    assert.equal(emptyNet.waterBodies.length, 0);
+    assert.equal(emptyNet.totalWaterwayLengthKm, 0);
+    assert.equal(emptyNet.estimatedDrainageDensityKmPerKm2, 0);
+    assert.equal(emptyNet.nearestWaterway, null);
+    assert.equal(emptyNet.nearestWaterBody, null);
+
+    const noDataGlofas = parseGlofasApiResponse(
+      {
+        latitude: 19.525,
+        longitude: -99.025,
+        daily: {
+          time: ['2026-01-01', '2026-01-02', '2026-01-03'],
+          river_discharge: [null, null, null],
+          river_discharge_p25: [null, null, null],
+          river_discharge_p75: [null, null, null],
+        },
+      },
+      origin
+    );
+    assert.equal(noDataGlofas.status, 'no_data', 'todos los días nulos deben reportar status no_data');
+    assert.equal(noDataGlofas.latestDischargeM3s, null);
+    assert.equal(noDataGlofas.mean30dM3s, null);
+    assert.equal(noDataGlofas.validPastDays, 0);
+  });
+
+  it('garantiza coherencia de ubicación, conteos, métricas GloFAS con incertidumbre y salidas CSV/GeoJSON', () => {
+    const origin = { lat: 19.5438, lng: -96.9102 };
+    const basinMatch = findConaguaBasinAtPoint(origin, dataset, 2023);
+    assert.ok(basinMatch);
+    assert.equal(basinMatch.region.code, 'RH28');
+
+    const network = parseOverpassHydroResponse(
+      [
+        {
+          type: 'way',
+          id: 901,
           tags: { waterway: 'river', name: 'Río Sedeño', intermittent: 'no' },
           geometry: [
             { lat: 19.54, lon: -96.92 },
             { lat: 19.55, lon: -96.92 },
           ],
         },
-        {
-          type: 'way',
-          id: 202,
-          tags: { natural: 'water', water: 'reservoir', name: 'Presa Prueba' },
-          geometry: [
-            { lat: 19.54, lon: -96.91 },
-            { lat: 19.54, lon: -96.90 },
-            { lat: 19.55, lon: -96.90 },
-            { lat: 19.55, lon: -96.91 },
-            { lat: 19.54, lon: -96.91 },
-          ],
-        },
       ],
-      { lat: 19.545, lng: -96.915 },
+      origin,
       5,
       'https://overpass-api.de/api/interpreter'
     );
 
-    assert.equal(summary.riverCount, 1);
-    assert.equal(summary.waterBodyCount, 1);
-    assert.equal(summary.damOrReservoirCount, 1);
-    assert.ok(summary.totalWaterwayLengthKm > 1.0 && summary.totalWaterwayLengthKm < 1.2);
-    assert.ok(summary.waterBodies[0].areaHa !== null && summary.waterBodies[0].areaHa > 100);
+    const discharge = parseGlofasApiResponse(
+      {
+        latitude: 19.525,
+        longitude: -96.925,
+        daily: {
+          time: ['2025-01-01', '2025-01-02', '2099-01-01'],
+          river_discharge: [12.4, 15.6, 18.0],
+          river_discharge_median: [12.0, 15.0, 17.5],
+          river_discharge_p25: [10.0, 13.0, 14.0],
+          river_discharge_p75: [14.0, 18.0, 21.0],
+          river_discharge_min: [8.0, 11.0, 12.0],
+          river_discharge_max: [19.0, 22.0, 26.0],
+        },
+      },
+      origin
+    );
+
+    assert.equal(discharge.status, 'success');
+    assert.deepEqual(discharge.queryCoordinates, origin);
+    assert.ok(discharge.cellBounds, 'debe calcular los límites de la celda efectiva GloFAS');
+    assert.equal(discharge.validPastDays, 2);
+    assert.equal(discharge.validForecastDays, 1);
+    assertClose(discharge.mean30dM3s, 14.0, 0.01, 'media histórica separada del pronóstico');
+    assertClose(discharge.forecastMeanM3s, 18.0, 0.01, 'media de pronóstico separada del histórico');
+    assertClose(discharge.latestP25M3s, 13.0, 0.01, 'P25 último día histórico');
+    assertClose(discharge.latestP75M3s, 18.0, 0.01, 'P75 último día histórico');
+
+    // Coherencia entre resumen, GeoJSON y CSV
+    assert.equal(network.displayedWaterwaysCount, network.exportedWaterwaysCount);
+    const fc = buildHydrologyGeoJson(origin, basinMatch, network, discharge);
+    assert.ok(fc.features.some((f) => f.properties?.layer === 'cuenca_conagua'));
+    assert.ok(fc.features.some((f) => f.properties?.layer === 'celda_glofas_v4'));
+    assert.equal(
+      fc.features.filter((f) => f.properties?.layer === 'red_hidrografica_osm_recortada').length,
+      network.exportedWaterwaysCount
+    );
+
+    const csv = buildHydrologyCsvText(origin, 'Xalapa', basinMatch, network, discharge);
+    assert.ok(csv.includes('DOF 28 dic 2023') || csv.includes('28/12/2023'));
+    assert.ok(csv.includes('Río Sedeño'));
+    assert.ok(csv.includes('13 - 18'));
     assertClose(computePolylineLengthKm([[19.54, -96.92], [19.55, -96.92]]), 1.11, 0.03, 'longitud ~1.11 km');
     assert.ok(
       computeRingAreaHa([
@@ -1068,4 +1470,202 @@ describe('10. Hidrología — Identificación de RH, RHA y Cuencas CONAGUA (DOF 
       ]) > 100
     );
   });
+
+  it('construye consultas Overpass independientes con timeout 45s/60s, servidores de respaldo y out body geom qt sin límites arbitrarios', () => {
+    assert.equal(OVERPASS_SERVER_TIMEOUT_SEC, 45);
+    assert.equal(OVERPASS_CLIENT_TIMEOUT_MS, 60_000);
+    assert.deepEqual([...OVERPASS_ENDPOINTS], [
+      'https://overpass-api.de/api/interpreter',
+      'https://overpass.private.coffee/api/interpreter',
+    ]);
+
+    const origin = { lat: 18.8505, lng: -97.1036 };
+    const qWaterways = buildWaterwaysOverpassQuery(origin, 8);
+    const qBodies = buildWaterBodiesOverpassQuery(origin, 8);
+
+    for (const q of [qWaterways, qBodies]) {
+      assert.ok(q.includes('[out:json][timeout:45];'), 'debe incluir timeout de 45s');
+      assert.ok(q.includes('out body geom qt;'), 'debe usar out body geom qt;');
+      assert.ok(!q.includes('out center geom'), 'no debe usar out center geom');
+      assert.ok(!/out\s+body\s+geom\s+\d+/.test(q), 'no debe imponer un tope numérico en la cláusula out');
+    }
+
+    assert.ok(qWaterways.includes('river|stream|canal|drain|ditch'), 'debe consultar ríos, arroyos, canales, drenes y zanjas');
+    assert.ok(qBodies.includes('water|wetland'), 'debe consultar cuerpos de agua y humedales');
+    assert.ok(qBodies.includes('lake|lagoon|reservoir|pond|basin|oxbow|wetland'), 'debe incluir lagos, lagunas, presas, estanques y humedales');
+    assert.ok(qBodies.includes('landuse"="reservoir"'), 'debe incluir landuse=reservoir');
+    assert.ok(qBodies.includes('waterway"="dam"'), 'debe incluir waterway=dam');
+  });
+
+  it('valida estrictamente respuestas de Overpass (HTTP 429/5xx, HTML OSM3S, JSON error, elements faltante y remark) sin convertir errores en cero', () => {
+    const r429 = validateOverpassPayload('Too Many Requests', 429, 'text/plain');
+    assert.equal(r429.ok, false);
+    if (!r429.ok) {
+      assert.equal(r429.errorCategory, 'service_unavailable');
+      assert.equal(r429.retryable, true);
+    }
+
+    const r502 = validateOverpassPayload('<html><title>502 Bad Gateway</title></html>', 502, 'text/html');
+    assert.equal(r502.ok, false);
+    if (!r502.ok) assert.equal(r502.errorCategory, 'service_unavailable');
+
+    const rHtml200 = validateOverpassPayload(
+      '<html><body><p><strong>Error</strong>: runtime error: open64: 2 No such file or directory</p></body></html>',
+      200,
+      'text/html'
+    );
+    assert.equal(rHtml200.ok, false);
+    if (!rHtml200.ok) {
+      assert.equal(rHtml200.errorCategory, 'service_unavailable');
+      assert.ok(rHtml200.errorMessage.includes('open64'));
+    }
+
+    const rJsonError = validateOverpassPayload(
+      JSON.stringify({ error: 'Rate limit exceeded' }),
+      200,
+      'application/json'
+    );
+    assert.equal(rJsonError.ok, false);
+    if (!rJsonError.ok) {
+      assert.equal(rJsonError.errorCategory, 'service_unavailable');
+      assert.ok(rJsonError.errorMessage.includes('Rate limit exceeded'));
+    }
+
+    const rNoElements = validateOverpassPayload(JSON.stringify({ version: 0.6 }), 200, 'application/json');
+    assert.equal(rNoElements.ok, false);
+    if (!rNoElements.ok) assert.equal(rNoElements.errorCategory, 'invalid_json');
+
+    const rRemark = validateOverpassPayload(
+      JSON.stringify({ elements: [], remark: 'runtime error: Query timed out in "query" at line 3 after 45 seconds.' }),
+      200,
+      'application/json'
+    );
+    assert.equal(rRemark.ok, false);
+    if (!rRemark.ok) {
+      assert.equal(rRemark.errorCategory, 'overpass_remark');
+      assert.ok(rRemark.errorMessage.includes('timed out'));
+    }
+
+    const rEmpty = validateOverpassPayload('', 200, 'application/json');
+    assert.equal(rEmpty.ok, false);
+    if (!rEmpty.ok) assert.equal(rEmpty.errorCategory, 'invalid_json');
+
+    const rValid = validateOverpassPayload(JSON.stringify({ version: 0.6, elements: [] }), 200, 'application/json');
+    assert.equal(rValid.ok, true);
+    if (rValid.ok) assert.deepEqual(rValid.elements, []);
+  });
+
+  it('distingue segmentos cartográficos vs corrientes identificadas, clasifica zanjas y humedales, conserva 100% de estadísticas y mantiene null en consultas parciales', () => {
+    const center = { lat: 18.8505, lng: -97.1036 };
+
+    // 1. Múltiples segmentos del mismo río + zanja + humedal
+    const mixed = parseOverpassHydroResponse(
+      [
+        {
+          type: 'way',
+          id: 101,
+          tags: { waterway: 'river', name: 'Río Orizaba' },
+          geometry: [
+            { lat: 18.848, lon: -97.104 },
+            { lat: 18.852, lon: -97.104 },
+          ],
+        },
+        {
+          type: 'way',
+          id: 102,
+          tags: { waterway: 'river', name: 'Rio Orizaba' }, // variante sin tilde -> misma corriente identificada
+          geometry: [
+            { lat: 18.852, lon: -97.104 },
+            { lat: 18.856, lon: -97.104 },
+          ],
+        },
+        {
+          type: 'way',
+          id: 103,
+          tags: { waterway: 'ditch' },
+          geometry: [
+            { lat: 18.851, lon: -97.102 },
+            { lat: 18.851, lon: -97.100 },
+          ],
+        },
+        {
+          type: 'way',
+          id: 201,
+          tags: { natural: 'wetland', name: 'Humedal San Cristóbal' },
+          geometry: [
+            { lat: 18.849, lon: -97.102 },
+            { lat: 18.849, lon: -97.099 },
+            { lat: 18.852, lon: -97.099 },
+            { lat: 18.852, lon: -97.102 },
+            { lat: 18.849, lon: -97.102 },
+          ],
+        },
+      ],
+      center,
+      5,
+      'https://overpass-api.de/api/interpreter'
+    );
+
+    assert.equal(mixed.queryStatus, 'success_with_results');
+    assert.equal(mixed.waterwaySegmentsCount, 3, '3 segmentos cartográficos (ways)');
+    assert.equal(mixed.distinctNamedStreamsCount, 1, '1 corriente con nombre normalizado (Río Orizaba)');
+    assert.equal(mixed.unnamedWaterwaySegmentsCount, 1, '1 segmento sin nombre (zanja)');
+    assert.equal(mixed.identifiedWaterwaysCount, 2, '2 corrientes identificadas (1 con nombre + 1 sin nombre)');
+    assert.equal(mixed.ditchCount, 1);
+    assert.equal(mixed.waterBodies.length, 1);
+    assert.equal(mixed.waterBodies[0].kind, 'wetland');
+    assert.equal(mixed.waterBodies[0].kindLabel, 'Humedal');
+
+    // 2. Consulta exitosa sin elementos -> queryStatus = 'success_empty'
+    const emptyOk = parseOverpassHydroResponse([], center, 5, 'https://overpass-api.de/api/interpreter');
+    assert.equal(emptyOk.queryStatus, 'success_empty');
+
+    // 3. Consulta parcial (cuerpos de agua falló) -> nunca convertir en 0, devolver null
+    const partialNoBodies = parseOverpassHydroResponse(
+      [
+        {
+          type: 'way',
+          id: 301,
+          tags: { waterway: 'stream', name: 'Arroyo Metlac' },
+          geometry: [
+            { lat: 18.850, lon: -97.105 },
+            { lat: 18.854, lon: -97.105 },
+          ],
+        },
+      ],
+      center,
+      5,
+      'https://overpass-api.de/api/interpreter',
+      false,
+      { waterwaysAvailable: true, waterBodiesAvailable: false }
+    );
+    assert.equal(partialNoBodies.queryStatus, 'partial');
+    assert.equal(partialNoBodies.waterwaysAvailable, true);
+    assert.equal(partialNoBodies.waterBodiesAvailable, false);
+    assert.equal(partialNoBodies.waterBodyCount, null, 'subconsulta fallida de cuerpos de agua debe ser null, nunca 0');
+    assert.equal(partialNoBodies.damOrReservoirCount, null);
+    assert.ok((partialNoBodies.totalWaterwayLengthKm ?? 0) > 0);
+
+    // 4. Más de 500 cauces: estadísticas y exportación al 100%, solo el mapa aplica límite visual con aviso
+    const manyElements = Array.from({ length: MAX_MAP_DISPLAY_WATERWAYS + 20 }, (_, i) => ({
+      type: 'way' as const,
+      id: 9000 + i,
+      tags: { waterway: 'stream', name: `Arroyo ${i + 1}` },
+      geometry: [
+        { lat: center.lat - 0.002 + (i % 20) * 0.0001, lon: center.lng - 0.002 },
+        { lat: center.lat - 0.002 + (i % 20) * 0.0001, lon: center.lng + 0.002 },
+      ],
+    }));
+    const fullStats = parseOverpassHydroResponse(
+      manyElements,
+      center,
+      5,
+      'https://overpass-api.de/api/interpreter'
+    );
+    assert.equal(fullStats.waterwaySegmentsCount, MAX_MAP_DISPLAY_WATERWAYS + 20);
+    assert.equal(fullStats.exportedWaterwaysCount, MAX_MAP_DISPLAY_WATERWAYS + 20);
+    assert.equal(fullStats.displayedWaterwaysCount, MAX_MAP_DISPLAY_WATERWAYS);
+    assert.equal(fullStats.truncatedWaterwaysByCap, true);
+  });
 });
+

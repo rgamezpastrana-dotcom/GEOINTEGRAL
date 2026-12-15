@@ -182,6 +182,7 @@ export interface ClimateData {
   garcia?: EnriquetaGarciaClimate;
   doubleVerification?: DoubleVerificationData;
   sourceMetadata?: ClimateSourceMetadata;
+  isMexicoTerritory?: boolean;
   stationNote: string;
   status: 'loading' | 'success' | 'error';
   errorMessage?: string;

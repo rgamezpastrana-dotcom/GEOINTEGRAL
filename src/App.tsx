@@ -221,12 +221,13 @@ export default function App() {
             : null
         );
 
-        // 2. Consultar datos climáticos y doble verificación SMN/CONABIO usando la altitud obtenida
+        // 2. Consultar datos climáticos y comparación con estación de referencia usando altitud y país
         const climate = await getClimateData(
           coords.lat,
           coords.lng,
           elevation.elevationMeters,
-          geoInfo.localityName || geoInfo.address
+          geoInfo.localityName || geoInfo.address,
+          geoInfo.country
         );
 
         if (analysisRequestIdRef.current !== requestId) return;
@@ -557,6 +558,7 @@ export default function App() {
             isHydrologyModuleActive: activeModule === 'hydrology',
             basinMatch: hydrology.state.basinMatch,
             networkData: hydrology.state.networkData,
+            dischargeData: hydrology.state.dischargeData,
             searchRadiusKm: hydrology.state.searchRadiusKm,
             overlayConfig: hydrology.state.overlayConfig,
             importedLayer: hydrology.state.importedLayer,
@@ -674,6 +676,7 @@ export default function App() {
             state={hydrology.state}
             activeBasemap={activeBasemap}
             getMapViewport={getMapViewport}
+            onReferenceYearChange={hydrology.setReferenceYear}
             onSearchRadiusChange={hydrology.setSearchRadiusKm}
             onRefresh={hydrology.refreshAnalysis}
             onToggleWmsLayer={hydrology.toggleWmsLayer}

@@ -142,6 +142,22 @@ export const MapSection: React.FC<MapSectionProps> = ({
           gridFormat: exportGridFormat,
           dpi: exportDpi,
         });
+      } else if (hydrologyProps?.isHydrologyModuleActive) {
+        const { exportHydrologyMapPng300Dpi } = await import('../utils/hydrology/exportHydrologyMap');
+        const { wmsCorsNotice } = await exportHydrologyMapPng300Dpi({
+          coordinates: center,
+          localityName: report?.localityName || 'Sitio de estudio',
+          viewport: viewportRef.current,
+          activeBasemap: targetBasemap,
+          basinMatch: hydrologyProps.basinMatch,
+          network: hydrologyProps.networkData,
+          discharge: hydrologyProps.dischargeData,
+          overlayConfig: hydrologyProps.overlayConfig,
+          importedLayer: hydrologyProps.importedLayer,
+        });
+        if (wmsCorsNotice) {
+          setFallbackNotice(wmsCorsNotice);
+        }
       } else {
         const { exportMapToPng300Dpi } = await import('../utils/exportMapPng');
         await exportMapToPng300Dpi({
@@ -781,6 +797,10 @@ export const MapSection: React.FC<MapSectionProps> = ({
                 <div className="flex items-center gap-2">
                   <span className="inline-block w-3 h-3 rounded-full bg-cyan-400/45 border border-cyan-700" />
                   <span>Cuerpos de agua / Presas</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="inline-block w-4 h-2.5 rounded-xs bg-amber-400/20 border border-dashed border-amber-600" />
+                  <span>Celda efectiva GloFAS v4 (~5 km)</span>
                 </div>
               </div>
             </div>

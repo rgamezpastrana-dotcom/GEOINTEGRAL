@@ -16,9 +16,11 @@ import {
   Mountain,
   Satellite,
   AlertCircle,
+  AlertTriangle,
   Award
 } from 'lucide-react';
 import { ClimateData } from '../types';
+import { OUT_OF_MEXICO_GARCIA_NOTICE } from '../utils/climateAndElevation';
 import { ClimogramChart } from './ClimogramChart';
 
 interface ClimatePanelProps {
@@ -67,6 +69,8 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
 
   const garcia = climate.garcia;
   const dv = climate.doubleVerification;
+  const isOutsideMexico =
+    climate.isMexicoTerritory === false || dv?.isMexicoTerritory === false;
 
   return (
     <div className="space-y-4">
@@ -154,6 +158,26 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
         {/* CONTENIDO DE PESTAÑA 1: CLASIFICACIÓN ENRIQUETA GARCÍA */}
         {activeTab === 'garcia' && (
           <div className="space-y-4">
+            {/* Aviso territorial cuando el sitio está fuera de México */}
+            {isOutsideMexico && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-950 shadow-xs"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-xs sm:text-sm font-extrabold tracking-wide text-rose-900 uppercase">
+                      {OUT_OF_MEXICO_GARCIA_NOTICE}
+                    </div>
+                    <p className="text-[11px] text-rose-800 mt-1 leading-relaxed">
+                      El sistema Köppen modificado por Enriqueta García (UNAM / CONABIO / INEGI) fue calibrado exclusivamente para las condiciones geográficas y climáticas de la República Mexicana. La fórmula y parámetros mostrados a continuación corresponden únicamente a la evaluación algorítmica de las reglas sobre la serie de reanálisis del sitio y no tienen validez oficial fuera de México.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Banner de Fórmula de Enriqueta García */}
             <div className="p-4 rounded-xl bg-gradient-to-br from-amber-50 via-orange-50/40 to-slate-50 border border-amber-200/80 shadow-xs">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">

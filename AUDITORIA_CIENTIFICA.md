@@ -1,6 +1,6 @@
 # Auditoría Científica y Técnica — GEOINTEGRAL (Análisis Territorial)
 
-Este documento registra los hallazgos, correcciones algorítmicas, mejoras de trazabilidad y pruebas automatizadas de validación implementadas sobre el código fuente de **GEOINTEGRAL (Análisis Territorial)**, conservando íntegramente los tres módulos de la aplicación (`Territorial`, `Climatología` y `Relieve`), los visores 2D y 3D, todos los flujos de exportación y la compatibilidad estática con GitHub Pages sin claves API ni dependencias comerciales.
+Este documento registra los hallazgos, correcciones algorítmicas, mejoras de trazabilidad y pruebas automatizadas de validación implementadas sobre el código fuente de **GEOINTEGRAL (Análisis Territorial)**, conservando íntegramente los cuatro módulos de la aplicación (`Territorial`, `Climatología`, `Relieve` e `Hidrología`), los visores 2D y 3D, todos los flujos de exportación y la compatibilidad estática con GitHub Pages sin claves API ni dependencias comerciales.
 
 ---
 
@@ -83,11 +83,42 @@ Este documento registra los hallazgos, correcciones algorítmicas, mejoras de tr
 
 ---
 
-## 5. Validación Automatizada y Comparación contra QGIS / GDAL / PROJ
+## 5. Módulo Hidrología y Cuencas (CONAGUA, OSM Overpass y GloFAS v4)
 
-Se implementó la suite de pruebas **`tests/scientificValidation.test.ts`** ejecutable mediante `npm test` (`tsx --test tests/scientificValidation.test.ts`).
+### Modificaciones implementadas
+- **Actualización oficial CONAGUA (DOF 28 dic 2023 + referencia histórica DOF 21 sep 2020)**:
+  - Se conservaron los 757 registros históricos de disponibilidad superficial del **Acuerdo DOF 21 de septiembre de 2020** (`availabilityByYear['2020']`) y se incorporaron íntegros los valores oficiales vigentes del **Acuerdo DOF 28 de diciembre de 2023** (`https://www.dof.gob.mx/nota_detalle.php?codigo=5712948&fecha=28/12/2023`, NOM-011-CONAGUA-2015) para las **757/757 cuencas** (`availabilityByYear['2023']`), incluyendo las 27 cuencas de la RH 24 Río Bravo publicadas en bloques colectivos bajo el Tratado Internacional de Aguas de 1944 (*Seis Tributarios* y *Medio Bravo*, marcadas con `grouped: true` y su nota DOF).
+  - Se incorporó un selector interactivo de año de referencia (`DOF 2023 (Vigente)` vs. `DOF 2020 (Histórico)`) y la variación histórica `Δ 2023 vs. 2020`.
+- **Corrección y validación topológica integral (`39 → 0` geometrías inválidas)**:
+  - Las 39 autointersecciones detectadas en el catálogo anterior fueron eliminadas reconstruyendo las geometrías desde el WFS oficial de CONAFOR IDEFOR (`geonode:cuencas_disp2020_ll`) mediante simplificación adaptativa que preserva topología (`eps = 0.0055°`, ~610 m, 4 decimales), desenredo de autointersecciones y orientación RFC 7946.
+  - Todos los registros `MultiPolygon` (762 polígonos totales en las 757 cuencas) y sus anillos se preservan íntegros y se documenta explícitamente que la capa corresponde a **cartografía generalizada de encuadre regional** y no a cartografía de detalle 1:50,000.
+- **Identificación espacial explícita de cuencas (`findConaguaBasinAtPoint`)**:
+  - Distingue estrictamente entre **pertenencia geométrica efectiva** (`exact_containment`, `distanceToBoundaryKm = 0`) y **asignación aproximada limítrofe/costera** (`border_proximity_approx`, únicamente cuando el punto se ubica a ≤ 2 km del contorno generalizado). Los puntos fuera de ese umbral devuelven `null` sin asignaciones silenciosas.
+  - Se aclaró en UI y exportaciones que `subId`/`subNom` son atributos administrativos del catálogo DOF 2020 y **no** una delimitación independiente de subcuencas INEGI SIATL 1:50,000.
+- **Recorte analítico exacto y densidad de drenaje (`clipPolylineToCircle`)**:
+  - Cada corriente recuperada de OpenStreetMap Overpass se intersecta analíticamente contra el círculo de estudio en coordenadas métricas locales WGS84 (`getWgs84MetersPerDeg`), contabilizando exclusivamente `lengthInsideCircleKm` dentro del círculo y distinguiendo la **densidad de red cartografiada en OSM** de una densidad exhaustiva derivada de SIATL o de un MDE.
+- **Distancias exactas punto-segmento y perímetro vs. centro**:
+  - `pointToPolylineDistanceKm` calcula la distancia mínima exacta punto-segmento (`0 km` cuando una corriente atraviesa el punto de estudio, sin depender de la separación entre vértices).
+  - Para cuerpos de agua se separan `distanceToPerimeterKm` (`0 km` dentro del espejo de agua fuera de islas) y `distanceToCenterKm`.
+- **Reconstrucción de multipolígonos OSM, exclusión de islas y cortinas de presa lineales**:
+  - `assembleWaysIntoRings` y `reconstructOsmMultipolygon` ensamblan relaciones `outer`/`inner`, restan la superficie de islas interiores (`areaHa = grossAreaHa - holesAreaHa`) y nunca cierran cortinas abiertas `waterway=dam`, manteniéndolas como `LineString` en visor, tabla y GeoJSON RFC 7946.
+- **Límites Overpass, coherencia, cancelación, limitación de frecuencia y caché**:
+  - Las estadísticas se calculan estrictamente sobre el conjunto canónico mostrado/exportado (`MAX_DISPLAY_WATERWAYS`, `MAX_DISPLAY_WATER_BODIES`), informando siempre `recuperados / mostrados / exportados` y el límite de consulta Overpass.
+  - Se incorporó `AbortController` + guardia secuencial (`requestSeqRef`) contra condiciones de carrera, limitación de frecuencia (`1200 ms`) y caché en memoria con TTL de 5 min.
+- **Caudal fluvial modelado GloFAS v4**:
+  - Etiquetado explícitamente como **caudal modelado** (distinto de estaciones hidrométricas BANDAS), con representación de la **celda efectiva (~0.05° × ~0.05°)** en mapa 2D, mapa exportado y GeoJSON, distancia y rumbo desde el sitio, separación estricta entre histórico modelado (30 d) y pronóstico (7 d), banda de incertidumbre del ensamble (**P25–P75**, **Min–Max**, mediana), conteo de días válidos y advertencia expresa de que GloFAS por sí solo **no permite clasificar un sitio como zona inundable**.
+- **Exportación cartográfica dedicada a 300 DPI y coherencia entre formatos**:
+  - Se implementó `exportHydrologyMap.ts` (PNG real a 300 DPI con chunk `pHYs` y embebido en `exportHydrologyPdf.ts`), dibujando cuenca CONAGUA, red OSM recortada, cuerpos de agua con islas excluidas, celda GloFAS, capa GeoJSON/KML importada, grilla, norte, escala, leyenda y aviso explícito cuando capas WMS externas con restricción CORS son sustituidas por vectores locales autorizados.
+- **Integración continua en GitHub Actions (`.github/workflows/deploy.yml`)**:
+  - Se añadieron verificación de tipos TypeScript (`bun run lint`) y ejecución de pruebas científicas (`npm test`) antes de compilar y publicar en GitHub Pages.
 
-### Resultados verificados (`29 / 29` pruebas superadas, `0` fallos)
+---
+
+## 6. Validación Automatizada y Comparación contra QGIS / GDAL / PROJ
+
+Se implementó y amplió la suite de pruebas **`tests/scientificValidation.test.ts`** ejecutable mediante `npm test` (`tsx --test tests/scientificValidation.test.ts`).
+
+### Resultados verificados (`38 / 38` pruebas superadas, `0` fallos)
 
 | Suite | Caso de prueba sintético / referencia | Referencia de comparación | Resultado |
 |---|---|---|---|
@@ -100,21 +131,25 @@ Se implementó la suite de pruebas **`tests/scientificValidation.test.ts`** ejec
 | 7 | Transformaciones WGS84 → UTM (`toUTM`) en 10 sitios (México 11N–16N, Lima 18S, Santiago 19S, Noruega 32V, Svalbard 33X) | **PROJ (`proj4`)** | Concordancia $< 0.02\,\text{m}$ en Este y Norte contra PROJ en los 10 sitios |
 | 8 | Series climatológicas (`Af`, `Aw(g)`, `A(C)`, `(A)C`, `C(w1)`, `C(E)`, `BW`, `BS0`, `BS1`, `ET(H)`, `EF`, Hemisferio Sur) y comparación con estación | García (2004, UNAM) | Clasificación consistente en los 12 perfiles; separación categórica vs. $\Delta T$, $\Delta P\,\text{mm}$, $\Delta P\,\%$; sin `concordanceScore` |
 | 9 | Exportación GeoTIFF y reproyección `EPSG:3857` → `EPSG:4326` | Especificación GeoTIFF / GDAL | `ProjectedCSTypeGeoKey: 3857 / 32614` para proyectados; reproyección corrige sesgo no lineal de Mercator ($10^\circ\text{N}$–$50^\circ\text{N}$) y preserva NoData |
+| 10 | Hidrología: 757 cuencas CONAGUA (DOF 2023/2020), topología 0/757 inválidas, identificación exacta vs. aproximada, recorte circular ($L=2\,\text{km}$, $D=2/\pi$), dist. punto-segmento $=0$, multipolígono OSM con isla, presa `LineString`, consultas sin datos y coherencia CSV/GeoJSON/GloFAS | DOF 28/12/2023, OGC Simple Features / RFC 7946 | `0/757` geometrías inválidas; `757/757` DOF 2023 y 2020; recorte exacto $2.0\,\text{km}$; isla restada ($400 - 100 = 300\,\text{ha}$); presa conservada como `LineString`; `no_data` sin ceros ficticios |
 
 ---
 
-## 6. Alcance y Limitaciones No Verificables en Este Entorno
+## 7. Alcance y Limitaciones No Verificables en Este Entorno
 
 En cumplimiento del principio de transparencia científica, se declara expresamente aquello que **no puede verificarse** automáticamente en este entorno:
 
 1. **Certificación oficial de estaciones del catálogo interno (`src/data/mexicoStations.ts`)**: Los valores de estaciones históricas embebidos en el repositorio no han sido cotejados automáticamente contra una API oficial en vivo del SMN/CONAGUA (inexistente como servicio REST público estable con CORS para GitHub Pages). Por ello, la aplicación los etiqueta explícitamente como **catálogo interno de referencia no certificado** y exige verificación documental directa para dictámenes oficiales.
-2. **Disponibilidad en vivo de servicios externos (Open-Meteo, NASA POWER, AWS Terrain Tiles)**: Las pruebas automatizadas validan las ecuaciones, la lógica de agregación y los casos sintéticos sin depender de llamadas de red externas. La integridad puntual de las respuestas remotas depende de la disponibilidad de dichos servicios al momento de consulta por el usuario.
-3. **Ejecución nativa de binarios QGIS/GDAL**: En este entorno de compilación JavaScript/Node.js no se encuentran instalados los binarios de escritorio de QGIS ni `gdaldem`. Las transformaciones UTM sí se contrastaron directamente en tiempo de ejecución contra la biblioteca **PROJ (`proj4`)**, mientras que pendiente (Horn, 1981), orientación, TRI de Riley (1999), TPI (Weiss, 2001), curvaturas (Zevenbergen & Thorne, 1987) y GeoKeys de GeoTIFF se validaron contra sus definiciones matemáticas exactas documentadas en GDAL/QGIS sobre superficies analíticas con solución cerrada.
+2. **Servicios CONAGUA bloqueados por WAF/CORS (`sigagis.conagua.gob.mx`, `sina.conagua.gob.mx`, `BANDAS`, `REPDA`)**: Al tratarse de una aplicación estática desplegada en GitHub Pages sin servidor proxy, no es posible consultar en vivo presas SINA, estaciones hidrométricas BANDAS ni títulos REPDA. Asimismo, las capas OGC WMS externas (CONAFOR IDEFOR / INEGI SIATL) se visualizan en 2D pero bloquean lectura de píxeles en Canvas por política CORS; las exportaciones PNG/PDF sustituyen dichas capas por los vectores locales autorizados e informan explícitamente al usuario.
+3. **Cartografía generalizada de cuencas vs. detalle 1:50,000**: El archivo local `public/data/conagua_cuencas_2020.json` cuenta con topología 100% válida (`0/757` inválidas) pero está simplificado con tolerancia `~610 m` para mantener compatibilidad y rapidez en navegador estático; es apto para encuadre regional, pero para delimitación de detalle debe importarse cartografía oficial 1:50,000 (INEGI SIATL / CONAGUA) en GeoJSON o KML.
+4. **Disponibilidad en vivo de servicios externos (Open-Meteo, NASA POWER, AWS Terrain Tiles, Overpass OSM)**: Las pruebas automatizadas validan las ecuaciones, la topología, el recorte analítico, la reconstrucción geométrica y los casos sintéticos sin depender de llamadas de red externas.
+5. **Ejecución nativa de binarios QGIS/GDAL**: En este entorno Node.js no se encuentran instalados los binarios de escritorio de QGIS ni `gdaldem`. Las transformaciones UTM sí se contrastaron en tiempo de ejecución contra **PROJ (`proj4`)**, mientras que morfometría, GeoKeys de GeoTIFF y geometría hidrológica se validaron contra sus definiciones matemáticas exactas y validadores topológicos estrictos.
 
 ---
 
-## 7. Archivos Modificados / Creados
+## 8. Archivos Modificados / Creados
 
 - **Climatología**: `src/types.ts`, `src/data/mexicoStations.ts`, `src/utils/enriquetaGarcia.ts`, `src/utils/climateAndElevation.ts`, `src/components/ClimatePanel.tsx`, `src/utils/climatePdfExport.ts`, `src/utils/exportReport.ts`.
 - **Topografía, Superficies y Perfiles**: `src/types/terrain.ts`, `src/utils/terrain/terrainMath.ts`, `src/utils/terrain/terrainAnalysisCore.ts` (nuevo), `src/workers/terrainAnalysis.worker.ts`, `src/utils/terrain/terrariumTileStore.ts`, `src/utils/terrain/geotiffLoader.ts`, `src/utils/terrain/palettes.ts`, `src/utils/terrain/leafletTerrainOverlay.ts`, `src/utils/terrain/terrainService.ts`, `src/utils/terrain/terrainExports.ts`, `src/hooks/useReliefAnalysis.ts`, `src/components/LeafletMap.tsx`, `src/components/terrain/Terrain3DMap.tsx`, `src/components/modules/ReliefModule.tsx`, `src/App.tsx`.
-- **Validación y Documentación**: `package.json` (`npm test`), `tests/scientificValidation.test.ts` (nuevo), `AUDITORIA_CIENTIFICA.md` (nuevo).
+- **Hidrología y Cuencas**: `public/data/conagua_cuencas_2020.json` (actualizado DOF 2023 + topología reparada), `src/types/hydrology.ts`, `src/utils/hydrology/hydrologyService.ts`, `src/utils/hydrology/exportHydrologyMap.ts` (nuevo), `src/utils/hydrology/exportHydrologyPdf.ts`, `src/hooks/useHydrologyAnalysis.ts`, `src/components/modules/HydrologyModule.tsx`, `src/components/LeafletMap.tsx`, `src/components/MapSection.tsx`, `src/App.tsx`.
+- **Validación, CI y Documentación**: `package.json`, `.github/workflows/deploy.yml`, `tests/scientificValidation.test.ts`, `AUDITORIA_CIENTIFICA.md`.

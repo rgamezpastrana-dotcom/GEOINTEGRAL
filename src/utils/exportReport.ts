@@ -7,6 +7,10 @@ import {
   MapViewportSnapshot,
   renderMapDataUrlForPdf,
 } from './exportMapPng';
+import {
+  OUT_OF_MEXICO_GARCIA_NOTICE,
+  isPointInMexicoTerritory,
+} from './climateAndElevation';
 
 export interface ExportPdfMapContext {
   viewport: MapViewportSnapshot;
@@ -25,6 +29,10 @@ export function exportToCSV(report: LocationReport) {
   };
 
   const garcia = report.climate.garcia;
+  const isOutsideMexico =
+    report.climate.isMexicoTerritory === false ||
+    report.climate.doubleVerification?.isMexicoTerritory === false ||
+    !isPointInMexicoTerritory(report.coordinates.lat, report.coordinates.lng, report.country);
 
   const rows: string[][] = [
     ['INFORME DE ANÁLISIS GEOGRÁFICO, TERRITORIAL Y CLIMATOLÓGICO'],
@@ -56,6 +64,9 @@ export function exportToCSV(report: LocationReport) {
     ['Resolución / Fuente', 'Modelo Digital de Elevación SRTM/Copernicus (Open-Meteo)', report.elevation.status],
     [''],
     ['4. CLASIFICACIÓN CLIMÁTICA KÖPPEN ADAPTADA POR ENRIQUETA GARCÍA (MÉXICO)'],
+    ...(isOutsideMexico
+      ? [['Validez Territorial (Sistema E. García)', OUT_OF_MEXICO_GARCIA_NOTICE, 'Sistema calibrado exclusivamente para México']]
+      : []),
     ['Fórmula de Enriqueta García', garcia?.formula || 'N/A', 'Nomenclatura oficial UNAM / INEGI'],
     ['Nombre del Clima', garcia?.climateName || report.climate.climateType, garcia?.detailedDescription || report.climate.description],
     ['Grupo Principal', garcia?.mainGroup || 'N/A', ''],
@@ -345,6 +356,22 @@ export async function exportToPDF(
   doc.text(`${sectionNum}. Climatología: Sistema Köppen Adaptado por Enriqueta García (México)`, margin, y);
   sectionNum += 1;
   y += 4.5;
+
+  const isOutsideMexicoPdf =
+    report.climate.isMexicoTerritory === false ||
+    report.climate.doubleVerification?.isMexicoTerritory === false ||
+    !isPointInMexicoTerritory(report.coordinates.lat, report.coordinates.lng, report.country);
+
+  if (isOutsideMexicoPdf) {
+    doc.setFillColor(255, 241, 242);
+    doc.setDrawColor(244, 63, 94);
+    doc.roundedRect(margin, y, pageWidth - margin * 2, 8.5, 1.5, 1.5, 'FD');
+    doc.setFontSize(7.8);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(159, 18, 57);
+    doc.text(OUT_OF_MEXICO_GARCIA_NOTICE, margin + 3, y + 5.5);
+    y += 11;
+  }
 
   autoTable(doc, {
     startY: y,

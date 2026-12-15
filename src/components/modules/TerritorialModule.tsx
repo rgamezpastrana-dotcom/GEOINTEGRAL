@@ -106,15 +106,23 @@ export const TerritorialModule: React.FC<TerritorialModuleProps> = ({
                       Calculando normales...
                     </span>
                   ) : garcia?.formula ? (
-                    <span className="font-mono text-[11px] font-bold px-1.5 py-0.5 rounded bg-white text-amber-800 border border-amber-200">
-                      {garcia.formula}
-                    </span>
+                    <>
+                      <span className="font-mono text-[11px] font-bold px-1.5 py-0.5 rounded bg-white text-amber-800 border border-amber-200">
+                        {garcia.formula}
+                      </span>
+                      {(report.climate.isMexicoTerritory === false ||
+                        report.climate.doubleVerification?.isMexicoTerritory === false) && (
+                        <span className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300">
+                          Fuera del territorio válido (E. García)
+                        </span>
+                      )}
+                    </>
                   ) : null}
                 </div>
                 <p className="text-[11px] text-slate-600 mt-0.5">
                   {report.climate.status === 'success'
                     ? `${garcia?.climateName || report.climate.climateType} · ${report.climate.annualMeanTemp}°C media anual · ${report.climate.annualPrecipitation} mm/año`
-                    : 'Consulta clasificación Köppen-Enriqueta García, doble verificación y climograma mensual.'}
+                    : 'Consulta clasificación Köppen-Enriqueta García, comparación con estación de referencia y climograma mensual.'}
                 </p>
               </div>
             </div>
