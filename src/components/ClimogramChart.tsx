@@ -1,11 +1,18 @@
 import React, { useState, useId } from 'react';
-import { CloudRain, Thermometer, Info, MapPin, Database, Sparkles } from 'lucide-react';
-import { ClimateData, MonthlyClimate } from '../types';
+import { CloudRain, Thermometer, Info, MapPin, Database, Sparkles, Download } from 'lucide-react';
+import { ClimateData, Coordinates, MonthlyClimate } from '../types';
+import {
+  downloadDataUrlAsPng,
+  renderClimogramPngDataUrl,
+  type ExportDpi,
+} from '../utils/bioclimate/bioclimateChartRenderer';
 
 interface ClimogramChartProps {
   climate: ClimateData;
   stationNote?: string;
   localityName?: string;
+  coordinates?: Coordinates;
+  elevationMeters?: number | null;
 }
 
 const MONTH_FULL_NAMES = [
@@ -17,12 +24,38 @@ export const ClimogramChart: React.FC<ClimogramChartProps> = ({
   climate,
   stationNote,
   localityName,
+  coordinates,
+  elevationMeters,
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const chartId = useId();
+  const activeIdx = hoveredIdx ?? selectedIdx;
 
   const monthly = climate.monthly;
   if (!monthly || monthly.length === 0) return null;
+
+  const handleExportPng = (dpi: ExportDpi) => {
+    const slug =
+      (localityName || 'sitio')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9]+/g, '_')
+        .replace(/^_|_$/g, '')
+        .slice(0, 32) || 'sitio';
+    const dataUrl = renderClimogramPngDataUrl(
+      climate,
+      {
+        localityName,
+        coordinates,
+        elevationMeters,
+        sourceLabel: climate.sourceMetadata?.providerName,
+        periodLabel: climate.sourceMetadata?.period,
+      },
+      dpi
+    );
+    downloadDataUrlAsPng(dataUrl, `climograma_${slug}_${dpi}dpi.png`);
+  };
 
   // Cálculos de escalas
   const maxPrecip = Math.max(...monthly.map((m) => m.precipitationMm), 10);
@@ -77,8 +110,8 @@ export const ClimogramChart: React.FC<ClimogramChartProps> = ({
     return { pVal, tVal, y };
   });
 
-  const activeMonth = hoveredIdx !== null ? monthly[hoveredIdx] : null;
-  const activeMonthFullName = hoveredIdx !== null ? MONTH_FULL_NAMES[hoveredIdx] : '';
+  const activeMonth = activeIdx !== null ? monthly[activeIdx] : null;
+  const activeMonthFullName = activeIdx !== null ? MONTH_FULL_NAMES[activeIdx] : '';
 
   // Identificar meses extremos conforme a la definición climatológica (temperatura media mensual)
   const wettestMonth = [...monthly].sort((a, b) => b.precipitationMm - a.precipitationMm)[0];
@@ -107,26 +140,48 @@ export const ClimogramChart: React.FC<ClimogramChartProps> = ({
           </div>
         </div>
 
-        {/* Leyenda interactiva */}
-        <div className="flex flex-wrap items-center gap-3 text-xs bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-200/80">
-          <div className="flex items-center space-x-1.5">
-            <span className="w-3.5 h-3.5 bg-blue-500/85 rounded-xs border border-blue-600"></span>
-            <span className="text-slate-700 font-medium">Precipitación (mm)</span>
+        {/* Leyenda interactiva + Exportación PNG 300/600 DPI */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-3 text-xs bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-200/80">
+            <div className="flex items-center space-x-1.5">
+              <span className="w-3.5 h-3.5 bg-blue-500/85 rounded-xs border border-blue-600"></span>
+              <span className="text-slate-700 font-medium">Precipitación (mm)</span>
+            </div>
+            <div className="flex items-center space-x-1.5">
+              <span className="w-3 h-0.5 bg-rose-500 rounded"></span>
+              <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+              <span className="text-rose-700 font-medium">T. Máxima (°C)</span>
+            </div>
+            <div className="flex items-center space-x-1.5">
+              <span className="w-3 h-0.5 bg-amber-500 rounded"></span>
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+              <span className="text-amber-700 font-medium">T. Media (°C)</span>
+            </div>
+            <div className="flex items-center space-x-1.5">
+              <span className="w-3 h-0.5 bg-sky-500 rounded"></span>
+              <span className="w-1.5 h-1.5 rounded-full bg-sky-500"></span>
+              <span className="text-sky-700 font-medium">T. Mínima (°C)</span>
+            </div>
           </div>
-          <div className="flex items-center space-x-1.5">
-            <span className="w-3 h-0.5 bg-rose-500 rounded"></span>
-            <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
-            <span className="text-rose-700 font-medium">T. Máxima (°C)</span>
-          </div>
-          <div className="flex items-center space-x-1.5">
-            <span className="w-3 h-0.5 bg-amber-500 rounded"></span>
-            <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-            <span className="text-amber-700 font-medium">T. Media (°C)</span>
-          </div>
-          <div className="flex items-center space-x-1.5">
-            <span className="w-3 h-0.5 bg-sky-500 rounded"></span>
-            <span className="w-1.5 h-1.5 rounded-full bg-sky-500"></span>
-            <span className="text-sky-700 font-medium">T. Mínima (°C)</span>
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => handleExportPng(300)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-white transition cursor-pointer"
+              title="Descargar climograma en PNG (300 DPI)"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>PNG 300 DPI</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExportPng(600)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 transition cursor-pointer"
+              title="Descargar climograma en PNG (600 DPI)"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>600 DPI</span>
+            </button>
           </div>
         </div>
       </div>
@@ -201,9 +256,9 @@ export const ClimogramChart: React.FC<ClimogramChartProps> = ({
             </text>
 
             {/* Resaltado del mes seleccionado / en hover */}
-            {hoveredIdx !== null && (
+            {activeIdx !== null && (
               <rect
-                x={getX(hoveredIdx) - barWidth}
+                x={getX(activeIdx) - barWidth}
                 y={paddingTop}
                 width={barWidth * 2}
                 height={plotHeight}
@@ -218,13 +273,14 @@ export const ClimogramChart: React.FC<ClimogramChartProps> = ({
               const x = getX(i) - barWidth / 2;
               const y = getYPrecip(m.precipitationMm);
               const barH = paddingTop + plotHeight - y;
-              const isHovered = hoveredIdx === i;
+              const isHovered = activeIdx === i;
 
               return (
                 <g
                   key={`bar-${i}`}
                   onMouseEnter={() => setHoveredIdx(i)}
                   onMouseLeave={() => setHoveredIdx(null)}
+                  onClick={() => setSelectedIdx((prev) => (prev === i ? null : i))}
                   className="cursor-pointer transition-opacity"
                 >
                   <rect

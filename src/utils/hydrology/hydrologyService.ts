@@ -7,14 +7,22 @@ import type {
   ConaguaBasinsDataset,
   ConaguaReferenceYear,
   GlofasDischargeData,
+  HydroBasinAltMatch,
+  HydroCategoryProvenance,
+  HydroCategoryStatus,
+  HydroConcreteSourceId,
   HydrologyQueryDiagnostics,
   HydroPolygonPart,
+  HydroSourceOptionId,
+  HydroStaticManifestEntry,
   HydroWaterBodyFeature,
   HydroWaterwayFeature,
   LocalHydroNetworkSummary,
   OverpassErrorCategory,
   OverpassSubqueryDiagnostic,
   RiverDischargePoint,
+  UserHydroLayerCategory,
+  UserHydroVectorLayersMap,
   UserImportedHydroLayer,
   WaterBodyGeometryKind,
   WaterBodyKind,
@@ -22,29 +30,84 @@ import type {
 } from '../../types/hydrology';
 import { getConaguaRhaInfo, getHydrologicRegionInfo } from '../../data/conaguaRegions';
 import { calculateBearing, calculateDistanceKm, getCompassDirection } from '../geo';
+import {
+  buildSearchCircleBbox,
+  clipPolylineToCircle,
+  computePolygonPartAreaHa,
+  computePolylineLengthKm,
+  computeRingAreaHa,
+  distanceToWaterBodyPerimeterKm,
+  getWgs84MetersPerDeg,
+  isPointInLatLngRing,
+  isPointInRing,
+  pointToPolylineDistanceKm,
+  pointToSegmentDistanceAndNearestLatLng,
+} from './hydroGeometry';
+import { HYDRO_SOURCE_CATALOG } from './hydroSourcesRegistry';
+import {
+  parseHydroVectorFile,
+  queryAlternativeHydroSource,
+} from './hydroAlternativeSources';
+
+export {
+  clipPolylineToCircle,
+  computePolygonPartAreaHa,
+  computePolylineLengthKm,
+  computeRingAreaHa,
+  getWgs84MetersPerDeg,
+  isPointInLatLngRing,
+  isPointInRing,
+  pointToPolylineDistanceKm,
+  pointToSegmentDistanceAndNearestLatLng,
+};
 
 // ============================================================================
-// Constantes geodésicas WGS84 y configuración de caché / rate-limit / Overpass
+// Configuración de caché independiente por categoría, presupuesto y Overpass
 // ============================================================================
-const WGS84_A = 6378137.0;
-const WGS84_E2 = 0.006694379990141316;
-const DEG2RAD = Math.PI / 180;
 
 /** Límites únicamente para renderizado visual en mapa (las estadísticas y exportaciones usan el 100%) */
 export const MAX_MAP_DISPLAY_WATERWAYS = 500;
 export const MAX_MAP_DISPLAY_WATER_BODIES = 250;
 export const OVERPASS_SERVER_TIMEOUT_SEC = 45;
 export const OVERPASS_CLIENT_TIMEOUT_MS = 60_000;
+/** Presupuesto máximo total de tiempo para toda la consulta Overpass (ambas categorías) */
+export const OVERPASS_TOTAL_BUDGET_MS = 50_000;
+/** Límite estricto: máximo 1 intento por servidor en cada consulta (sin reintentos inmediatos ante 429/5xx) */
+export const OVERPASS_MAX_ATTEMPTS_PER_ENDPOINT = 1;
+/** Ventana de enfriamiento por servidor ante HTTP 429 / 5xx o error interno OSM3S */
+export const OVERPASS_ENDPOINT_COOLDOWN_MS = 60_000;
 const BORDER_PROXIMITY_MAX_KM = 2.0;
 
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutos
-const MAX_CACHE_ENTRIES = 32;
+const MAX_CACHE_ENTRIES = 48;
 const OVERPASS_MIN_INTERVAL_MS = 450;
 
 let cachedBasinsDataset: ConaguaBasinsDataset | null = null;
 let pendingDatasetPromise: Promise<ConaguaBasinsDataset> | null = null;
 
-const overpassCache = new Map<string, { ts: number; data: LocalHydroNetworkSummary }>();
+interface CachedWaterwaysEntry {
+  ts: number;
+  features: HydroWaterwayFeature[];
+  rawElementsCount: number;
+  endpointUsed: string;
+  sourceId: HydroConcreteSourceId;
+  sourceLabel: string;
+  provenance: HydroCategoryProvenance;
+}
+
+interface CachedWaterBodiesEntry {
+  ts: number;
+  features: HydroWaterBodyFeature[];
+  rawElementsCount: number;
+  endpointUsed: string;
+  sourceId: HydroConcreteSourceId;
+  sourceLabel: string;
+  provenance: HydroCategoryProvenance;
+}
+
+const waterwaysCategoryCache = new Map<string, CachedWaterwaysEntry>();
+const waterBodiesCategoryCache = new Map<string, CachedWaterBodiesEntry>();
+const endpointCooldownUntil = new Map<string, number>();
 const glofasCache = new Map<string, { ts: number; data: GlofasDischargeData }>();
 let lastOverpassRequestAt = 0;
 
@@ -54,45 +117,29 @@ function trimCache<T>(cache: Map<string, T>) {
   if (firstKey !== undefined) cache.delete(firstKey);
 }
 
+export function resetOverpassCooldowns(): void {
+  endpointCooldownUntil.clear();
+}
+
+export function getOverpassEndpointCooldownMs(
+  endpoint: string,
+  scope?: 'waterways' | 'waterBodies'
+): number {
+  const now = Date.now();
+  if (scope) {
+    const until = endpointCooldownUntil.get(`${endpoint}::${scope}`) ?? 0;
+    return Math.max(0, until - now);
+  }
+  const ww = endpointCooldownUntil.get(`${endpoint}::waterways`) ?? 0;
+  const wb = endpointCooldownUntil.get(`${endpoint}::waterBodies`) ?? 0;
+  return Math.max(0, ww - now, wb - now);
+}
+
 export function clearHydrologyCaches(): void {
-  overpassCache.clear();
+  waterwaysCategoryCache.clear();
+  waterBodiesCategoryCache.clear();
+  endpointCooldownUntil.clear();
   glofasCache.clear();
-}
-
-/**
- * Factores métricos exactos (m/grado) sobre el elipsoide WGS84 a una latitud dada.
- */
-export function getWgs84MetersPerDeg(latDeg: number): { mPerDegLat: number; mPerDegLng: number } {
-  const phi = latDeg * DEG2RAD;
-  const sinPhi = Math.sin(phi);
-  const cosPhi = Math.cos(phi);
-  const denom = Math.sqrt(1 - WGS84_E2 * sinPhi * sinPhi);
-  const N = WGS84_A / denom; // Radio de curvatura en el primer vertical
-  const M = (WGS84_A * (1 - WGS84_E2)) / (denom * denom * denom); // Radio meridional
-  return {
-    mPerDegLat: M * DEG2RAD,
-    mPerDegLng: N * cosPhi * DEG2RAD,
-  };
-}
-
-function toLocalMeters(
-  lat: number,
-  lng: number,
-  origin: Coordinates,
-  scale: { mPerDegLat: number; mPerDegLng: number }
-): [number, number] {
-  return [(lng - origin.lng) * scale.mPerDegLng, (lat - origin.lat) * scale.mPerDegLat];
-}
-
-function fromLocalMeters(
-  x: number,
-  y: number,
-  origin: Coordinates,
-  scale: { mPerDegLat: number; mPerDegLng: number }
-): [number, number] {
-  const lat = origin.lat + y / scale.mPerDegLat;
-  const lng = origin.lng + x / (scale.mPerDegLng || 1e-9);
-  return [lat, lng];
 }
 
 // ============================================================================
@@ -228,42 +275,6 @@ export function validateBasinTopology(basin: ConaguaBasinRecord): string[] {
 }
 
 /**
- * Algoritmo ray-casting punto-en-anillo (coordenadas [lng, lat]).
- */
-export function isPointInRing(lng: number, lat: number, ring: [number, number][]): boolean {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const xi = ring[i][0];
-    const yi = ring[i][1];
-    const xj = ring[j][0];
-    const yj = ring[j][1];
-    const intersects =
-      yi > lat !== yj > lat &&
-      lng < ((xj - xi) * (lat - yi)) / (yj - yi || 1e-12) + xi;
-    if (intersects) inside = !inside;
-  }
-  return inside;
-}
-
-/**
- * Algoritmo punto-en-anillo para coordenadas [lat, lng] (usado en polígonos OSM).
- */
-export function isPointInLatLngRing(lat: number, lng: number, ring: [number, number][]): boolean {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const yi = ring[i][0];
-    const xi = ring[i][1];
-    const yj = ring[j][0];
-    const xj = ring[j][1];
-    const intersects =
-      yi > lat !== yj > lat &&
-      lng < ((xj - xi) * (lat - yi)) / (yj - yi || 1e-12) + xi;
-    if (intersects) inside = !inside;
-  }
-  return inside;
-}
-
-/**
  * Evalúa si un punto WGS84 cae estrictamente dentro de un MultiPolygon (respetando huecos).
  */
 export function isPointInBasin(lat: number, lng: number, basin: ConaguaBasinRecord): boolean {
@@ -285,67 +296,6 @@ export function isPointInBasin(lat: number, lng: number, basin: ConaguaBasinReco
     }
   }
   return false;
-}
-
-/**
- * Distancia mínima exacta punto-segmento en kilómetros usando proyección métrica local WGS84.
- * Retorna exactamente 0 si el punto cae sobre el segmento.
- */
-export function pointToSegmentDistanceAndNearestLatLng(
-  point: Coordinates,
-  aLatLng: [number, number],
-  bLatLng: [number, number]
-): { distanceKm: number; nearestLatLng: [number, number] } {
-  const scale = getWgs84MetersPerDeg(point.lat);
-  const [ax, ay] = toLocalMeters(aLatLng[0], aLatLng[1], point, scale);
-  const [bx, by] = toLocalMeters(bLatLng[0], bLatLng[1], point, scale);
-  const dx = bx - ax;
-  const dy = by - ay;
-  const len2 = dx * dx + dy * dy;
-
-  let t = 0;
-  if (len2 > 1e-12) {
-    // Proyección del origen (0,0) sobre el segmento A->B
-    t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
-  }
-  const px = ax + t * dx;
-  const py = ay + t * dy;
-  const distM = Math.hypot(px, py);
-  const nearestLatLng = fromLocalMeters(px, py, point, scale);
-  // Tolerancia numérica de 1 mm -> 0 exacto cuando el segmento atraviesa el punto
-  return {
-    distanceKm: distM < 0.001 ? 0 : distM / 1000,
-    nearestLatLng,
-  };
-}
-
-/**
- * Distancia mínima exacta de un punto a una polilínea [lat, lng][] (segmento más cercano).
- */
-export function pointToPolylineDistanceKm(
-  point: Coordinates,
-  polyline: [number, number][]
-): { distanceKm: number; nearestLatLng: [number, number] } {
-  if (polyline.length === 0) {
-    return { distanceKm: Infinity, nearestLatLng: [point.lat, point.lng] };
-  }
-  if (polyline.length === 1) {
-    return {
-      distanceKm: calculateDistanceKm(point.lat, point.lng, polyline[0][0], polyline[0][1]),
-      nearestLatLng: polyline[0],
-    };
-  }
-  let minD = Infinity;
-  let nearest: [number, number] = polyline[0];
-  for (let i = 1; i < polyline.length; i += 1) {
-    const res = pointToSegmentDistanceAndNearestLatLng(point, polyline[i - 1], polyline[i]);
-    if (res.distanceKm < minD) {
-      minD = res.distanceKm;
-      nearest = res.nearestLatLng;
-      if (minD === 0) break;
-    }
-  }
-  return { distanceKm: minD, nearestLatLng: nearest };
 }
 
 function minDistanceToBasinBoundaryKm(coords: Coordinates, basin: ConaguaBasinRecord): number {
@@ -550,159 +500,9 @@ export function findConaguaBasinAtPoint(
 }
 
 // ============================================================================
-// 2. Recorte geométrico analítico de corrientes al círculo de análisis y áreas
+// 2. Reconstrucción de multipolígonos OSM (outer/inner)
+//    (Las funciones de recorte y áreas están en ./hydroGeometry y se re-exportan arriba)
 // ============================================================================
-
-/**
- * Calcula longitud geodésica acumulada de una polilínea [lat, lng][] en kilómetros.
- */
-export function computePolylineLengthKm(points: [number, number][]): number {
-  let total = 0;
-  for (let i = 1; i < points.length; i += 1) {
-    total += calculateDistanceKm(points[i - 1][0], points[i - 1][1], points[i][0], points[i][1]);
-  }
-  return total;
-}
-
-/**
- * Recorta exactamente una polilínea [lat, lng][] contra el círculo métrico de radio `radiusKm`
- * centrado en `center`, resolviendo la intersección analítica segmento-círculo en coordenadas
- * métricas locales WGS84.
- */
-export function clipPolylineToCircle(
-  points: [number, number][],
-  center: Coordinates,
-  radiusKm: number
-): {
-  clippedSegments: [number, number][][];
-  clippedLengthKm: number;
-  fullLengthKm: number;
-} {
-  if (points.length < 2 || radiusKm <= 0) {
-    return { clippedSegments: [], clippedLengthKm: 0, fullLengthKm: 0 };
-  }
-
-  const scale = getWgs84MetersPerDeg(center.lat);
-  const R = radiusKm * 1000;
-  const R2 = R * R;
-
-  const clippedSegments: [number, number][][] = [];
-  let currentSeg: [number, number][] | null = null;
-  let clippedMeters = 0;
-  let fullMeters = 0;
-
-  for (let i = 1; i < points.length; i += 1) {
-    const [x1, y1] = toLocalMeters(points[i - 1][0], points[i - 1][1], center, scale);
-    const [x2, y2] = toLocalMeters(points[i][0], points[i][1], center, scale);
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    const segLen = Math.hypot(dx, dy);
-    fullMeters += segLen;
-
-    if (segLen < 1e-9) continue;
-
-    // Resolver |P(t)|^2 <= R^2 donde P(t) = (x1 + t*dx, y1 + t*dy), t in [0, 1]
-    const a = dx * dx + dy * dy;
-    const b = 2 * (x1 * dx + y1 * dy);
-    const c = x1 * x1 + y1 * y1 - R2;
-    const disc = b * b - 4 * a * c;
-
-    if (disc < 0) {
-      // Todo el segmento queda estrictamente fuera del círculo
-      if (currentSeg && currentSeg.length >= 2) {
-        clippedSegments.push(currentSeg);
-      }
-      currentSeg = null;
-      continue;
-    }
-
-    const sqrtDisc = Math.sqrt(Math.max(0, disc));
-    const tEnter = (-b - sqrtDisc) / (2 * a);
-    const tExit = (-b + sqrtDisc) / (2 * a);
-
-    const t0 = Math.max(0, tEnter);
-    const t1 = Math.min(1, tExit);
-
-    if (t1 <= t0) {
-      if (currentSeg && currentSeg.length >= 2) {
-        clippedSegments.push(currentSeg);
-      }
-      currentSeg = null;
-      continue;
-    }
-
-    const sx = x1 + t0 * dx;
-    const sy = y1 + t0 * dy;
-    const ex = x1 + t1 * dx;
-    const ey = y1 + t1 * dy;
-    clippedMeters += Math.hypot(ex - sx, ey - sy);
-
-    const pStart = fromLocalMeters(sx, sy, center, scale);
-    const pEnd = fromLocalMeters(ex, ey, center, scale);
-
-    if (t0 === 0 && currentSeg) {
-      currentSeg.push(pEnd);
-    } else {
-      if (currentSeg && currentSeg.length >= 2) {
-        clippedSegments.push(currentSeg);
-      }
-      currentSeg = [pStart, pEnd];
-    }
-
-    if (t1 < 1 && currentSeg && currentSeg.length >= 2) {
-      clippedSegments.push(currentSeg);
-      currentSeg = null;
-    }
-  }
-
-  if (currentSeg && currentSeg.length >= 2) {
-    clippedSegments.push(currentSeg);
-  }
-
-  return {
-    clippedSegments,
-    clippedLengthKm: clippedMeters / 1000,
-    fullLengthKm: fullMeters / 1000,
-  };
-}
-
-/**
- * Calcula área aproximada en hectáreas de un anillo [lat, lng][] usando escala métrica WGS84 local.
- */
-export function computeRingAreaHa(ring: [number, number][]): number {
-  if (ring.length < 3) return 0;
-  let meanLat = 0;
-  for (const p of ring) meanLat += p[0];
-  meanLat /= ring.length;
-  const { mPerDegLat, mPerDegLng } = getWgs84MetersPerDeg(meanLat);
-
-  let area2 = 0;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const xj = ring[j][1] * mPerDegLng;
-    const yj = ring[j][0] * mPerDegLat;
-    const xi = ring[i][1] * mPerDegLng;
-    const yi = ring[i][0] * mPerDegLat;
-    area2 += xj * yi - xi * yj;
-  }
-  return Math.abs(area2) / 2 / 10000;
-}
-
-/**
- * Calcula el área neta en hectáreas de un polígono con huecos/islas (outer - sum(holes)).
- */
-export function computePolygonPartAreaHa(part: HydroPolygonPart): {
-  grossHa: number;
-  holesHa: number;
-  netHa: number;
-} {
-  const grossHa = computeRingAreaHa(part.outer);
-  const holesHa = part.holes.reduce((acc, h) => acc + computeRingAreaHa(h), 0);
-  return {
-    grossHa,
-    holesHa,
-    netHa: Math.max(0, grossHa - holesHa),
-  };
-}
 
 /**
  * Ensambla múltiples tramos abiertos [lat, lng][] (miembros de una relación multipolygon OSM)
@@ -821,53 +621,6 @@ function isWayClosed(ring: [number, number][]): boolean {
   return Math.abs(first[0] - last[0]) < 1e-5 && Math.abs(first[1] - last[1]) < 1e-5;
 }
 
-function distanceToWaterBodyPerimeterKm(
-  origin: Coordinates,
-  polygons: HydroPolygonPart[],
-  lineGeometry?: [number, number][],
-  center?: Coordinates
-): { distanceKm: number; nearestLatLng: [number, number] } {
-  if (polygons.length > 0) {
-    // Si el punto cae estrictamente dentro del espejo de agua (dentro de outer y fuera de islas), distancia = 0
-    for (const part of polygons) {
-      if (isPointInLatLngRing(origin.lat, origin.lng, part.outer)) {
-        const insideIsland = part.holes.some((h) =>
-          isPointInLatLngRing(origin.lat, origin.lng, h)
-        );
-        if (!insideIsland) {
-          return { distanceKm: 0, nearestLatLng: [origin.lat, origin.lng] };
-        }
-      }
-    }
-
-    let minD = Infinity;
-    let nearest: [number, number] = [origin.lat, origin.lng];
-    for (const part of polygons) {
-      for (const ring of [part.outer, ...part.holes]) {
-        const res = pointToPolylineDistanceKm(origin, ring);
-        if (res.distanceKm < minD) {
-          minD = res.distanceKm;
-          nearest = res.nearestLatLng;
-        }
-      }
-    }
-    return { distanceKm: minD, nearestLatLng: nearest };
-  }
-
-  if (lineGeometry && lineGeometry.length >= 2) {
-    return pointToPolylineDistanceKm(origin, lineGeometry);
-  }
-
-  if (center) {
-    return {
-      distanceKm: calculateDistanceKm(origin.lat, origin.lng, center.lat, center.lng),
-      nearestLatLng: [center.lat, center.lng],
-    };
-  }
-
-  return { distanceKm: Infinity, nearestLatLng: [origin.lat, origin.lng] };
-}
-
 // ============================================================================
 // 3. Consulta en vivo OpenStreetMap Overpass API
 //    - Servidores con respaldo automático: overpass-api.de y overpass.private.coffee
@@ -902,18 +655,7 @@ export function buildOverpassBbox(
   coords: Coordinates,
   radiusKm: number
 ): { south: number; west: number; north: number; east: number } {
-  const safeRadiusKm = Math.max(0.5, Math.min(25, radiusKm));
-  // Margen del 2% para garantizar que ningún segmento limítrofe quede fuera antes del recorte exacto
-  const radiusM = safeRadiusKm * 1000 * 1.02;
-  const scale = getWgs84MetersPerDeg(coords.lat);
-  const dLat = radiusM / scale.mPerDegLat;
-  const dLng = radiusM / (scale.mPerDegLng || 1e-6);
-  return {
-    south: Number(Math.max(-89.9, coords.lat - dLat).toFixed(6)),
-    north: Number(Math.min(89.9, coords.lat + dLat).toFixed(6)),
-    west: Number(Math.max(-180, coords.lng - dLng).toFixed(6)),
-    east: Number(Math.min(180, coords.lng + dLng).toFixed(6)),
-  };
+  return buildSearchCircleBbox(coords, radiusKm, 1.02);
 }
 
 export function buildWaterwaysOverpassQuery(coords: Coordinates, radiusKm: number): string {
@@ -969,11 +711,13 @@ export type OverpassPayloadValidationResult =
       errorCategory: OverpassErrorCategory;
       errorMessage: string;
       retryable: boolean;
+      /** Si true, el servidor devolvió 429/5xx/error interno: NO reintentar inmediatamente en el mismo endpoint */
+      cooldownRecommended?: boolean;
     };
 
 /**
  * Valida estrictamente la respuesta cruda de Overpass API:
- * - Detecta HTTP 429/5xx (servicio no disponible) y otros códigos HTTP.
+ * - Detecta HTTP 429/5xx (servicio no disponible; activa enfriamiento sin reintento inmediato).
  * - Detecta respuestas HTML/XML de error OSM3S incluso con HTTP 200.
  * - Verifica que el JSON contenga `elements` de tipo Array.
  * - Detecta avisos/errores de ejecución en `remark` (timeout, memoria, respuesta incompleta).
@@ -985,13 +729,14 @@ export function validateOverpassPayload(
 ): OverpassPayloadValidationResult {
   const trimmed = rawText.trim();
 
-  if (httpStatus === 429 || httpStatus === 502 || httpStatus === 503 || httpStatus === 504) {
+  if (httpStatus === 429 || httpStatus === 500 || httpStatus === 502 || httpStatus === 503 || httpStatus === 504) {
     const snippet = trimmed.startsWith('<') ? extractHtmlErrorSnippet(trimmed) : trimmed.slice(0, 160);
     return {
       ok: false,
       errorCategory: 'service_unavailable',
-      errorMessage: `Servicio Overpass ocupado o no disponible (HTTP ${httpStatus}${snippet ? `: ${snippet}` : ''}).`,
+      errorMessage: `Servicio Overpass ocupado o error interno (HTTP ${httpStatus}${snippet ? `: ${snippet}` : ''}).`,
       retryable: true,
+      cooldownRecommended: true,
     };
   }
 
@@ -1002,6 +747,7 @@ export function validateOverpassPayload(
       errorCategory: httpStatus >= 500 ? 'service_unavailable' : 'http_error',
       errorMessage: `Overpass respondió HTTP ${httpStatus}${snippet ? `: ${snippet}` : ''}.`,
       retryable: httpStatus >= 500 || httpStatus === 408,
+      cooldownRecommended: httpStatus >= 500,
     };
   }
 
@@ -1016,6 +762,7 @@ export function validateOverpassPayload(
       errorCategory: 'service_unavailable',
       errorMessage: `El servidor Overpass devolvió una página de error en lugar de JSON${snippet ? `: ${snippet}` : ''}.`,
       retryable: true,
+      cooldownRecommended: true,
     };
   }
 
@@ -1025,6 +772,7 @@ export function validateOverpassPayload(
       errorCategory: 'invalid_json',
       errorMessage: 'El servidor Overpass devolvió una respuesta vacía.',
       retryable: true,
+      cooldownRecommended: false,
     };
   }
 
@@ -1037,6 +785,7 @@ export function validateOverpassPayload(
       errorCategory: 'invalid_json',
       errorMessage: 'Respuesta JSON inválida o truncada recibida desde Overpass API.',
       retryable: true,
+      cooldownRecommended: false,
     };
   }
 
@@ -1046,6 +795,7 @@ export function validateOverpassPayload(
       errorCategory: 'invalid_json',
       errorMessage: 'La respuesta JSON de Overpass no es un objeto válido.',
       retryable: true,
+      cooldownRecommended: false,
     };
   }
 
@@ -1056,6 +806,7 @@ export function validateOverpassPayload(
       errorCategory: 'service_unavailable',
       errorMessage: `Error devuelto por el servidor Overpass: ${parsedRecord.error.trim()}`,
       retryable: true,
+      cooldownRecommended: true,
     };
   }
 
@@ -1065,6 +816,7 @@ export function validateOverpassPayload(
       errorCategory: 'invalid_json',
       errorMessage: 'La respuesta JSON de Overpass no contiene un arreglo válido en la propiedad "elements".',
       retryable: true,
+      cooldownRecommended: false,
     };
   }
 
@@ -1075,6 +827,7 @@ export function validateOverpassPayload(
       errorCategory: 'overpass_remark',
       errorMessage: `Error o respuesta incompleta de Overpass (remark): ${obj.remark.trim()}`,
       retryable: true,
+      cooldownRecommended: /rate|too many|timed out|memory/i.test(obj.remark),
     };
   }
 
@@ -1229,6 +982,7 @@ export function parseOverpassHydroResponse(
         geometry: geom,
         clippedSegments: clipped.clippedSegments,
         source: 'OpenStreetMap (Overpass API)',
+        sourceId: 'overpass',
       });
       continue;
     }
@@ -1384,10 +1138,120 @@ export function parseOverpassHydroResponse(
       lineGeometry,
       rings: polygons.map((p) => p.outer),
       source: 'OpenStreetMap (Overpass API)',
+      sourceId: 'overpass',
     });
   }
 
-  // Ordenar: primero corrientes/cuerpos con nombre oficial y ríos principales, luego por cercanía
+  return assembleHydroNetworkSummary({
+    origin,
+    radiusKm,
+    selectedSourceMode: 'overpass',
+    waterways: allWaterways,
+    waterBodies: allWaterBodies,
+    waterwaysStatus: waterwaysAvailable
+      ? allWaterways.length > 0
+        ? 'success_with_results'
+        : 'success_empty'
+      : 'failed',
+    waterBodiesStatus: waterBodiesAvailable
+      ? allWaterBodies.length > 0
+        ? 'success_with_results'
+        : 'success_empty'
+      : 'failed',
+    waterwaysSource: {
+      category: 'waterways',
+      status: waterwaysAvailable
+        ? allWaterways.length > 0
+          ? 'success_with_results'
+          : 'success_empty'
+        : 'failed',
+      sourceId: waterwaysAvailable ? 'overpass' : null,
+      sourceLabel: waterwaysAvailable ? 'OpenStreetMap / Overpass' : 'No disponible',
+      scaleOrResolution: HYDRO_SOURCE_CATALOG.overpass.scaleOrResolution,
+      coverage: HYDRO_SOURCE_CATALOG.overpass.coverageDescription,
+      limitations: HYDRO_SOURCE_CATALOG.overpass.limitations,
+      dateOrVersion: HYDRO_SOURCE_CATALOG.overpass.defaultDateOrVersion,
+      fromCache,
+      fallbackUsed: false,
+      detailMessage: waterwaysAvailable ? endpointUsed : 'Subconsulta de red hidrográfica con error.',
+    },
+    waterBodiesSource: {
+      category: 'waterBodies',
+      status: waterBodiesAvailable
+        ? allWaterBodies.length > 0
+          ? 'success_with_results'
+          : 'success_empty'
+        : 'failed',
+      sourceId: waterBodiesAvailable ? 'overpass' : null,
+      sourceLabel: waterBodiesAvailable ? 'OpenStreetMap / Overpass' : 'No disponible',
+      scaleOrResolution: HYDRO_SOURCE_CATALOG.overpass.scaleOrResolution,
+      coverage: HYDRO_SOURCE_CATALOG.overpass.coverageDescription,
+      limitations: HYDRO_SOURCE_CATALOG.overpass.limitations,
+      dateOrVersion: HYDRO_SOURCE_CATALOG.overpass.defaultDateOrVersion,
+      fromCache,
+      fallbackUsed: false,
+      detailMessage: waterBodiesAvailable ? endpointUsed : 'Subconsulta de cuerpos de agua con error.',
+    },
+    endpointUsed,
+    rawElementsCount: elements.length,
+    fromCache,
+    diagnosticsOverride: options?.diagnostics,
+  });
+}
+
+// ============================================================================
+// Ensamblador único de estadísticas hidrológicas (coherente para Overpass y
+// fuentes alternativas, sin mezclar redes de fuentes distintas ni emitir ceros
+// cuando una categoría falló, se canceló, no está configurada o fuera de cobertura)
+// ============================================================================
+
+export interface AssembleHydroNetworkParams {
+  origin: Coordinates;
+  radiusKm: number;
+  selectedSourceMode: HydroSourceOptionId;
+  waterways: HydroWaterwayFeature[];
+  waterBodies: HydroWaterBodyFeature[];
+  waterwaysStatus: HydroCategoryStatus;
+  waterBodiesStatus: HydroCategoryStatus;
+  waterwaysSource: HydroCategoryProvenance;
+  waterBodiesSource: HydroCategoryProvenance;
+  hydroBasinsStatus?: HydroCategoryStatus;
+  hydroBasinsMatch?: HydroBasinAltMatch | null;
+  endpointUsed: string;
+  rawElementsCount: number;
+  fromCache: boolean;
+  diagnosticsOverride?: HydrologyQueryDiagnostics;
+}
+
+function isCategoryAvailable(status: HydroCategoryStatus): boolean {
+  return status === 'success_with_results' || status === 'success_empty';
+}
+
+export function assembleHydroNetworkSummary(
+  params: AssembleHydroNetworkParams
+): LocalHydroNetworkSummary {
+  const {
+    origin,
+    radiusKm,
+    selectedSourceMode,
+    waterwaysStatus,
+    waterBodiesStatus,
+    waterwaysSource,
+    waterBodiesSource,
+    hydroBasinsStatus,
+    hydroBasinsMatch,
+    endpointUsed,
+    rawElementsCount,
+    fromCache,
+    diagnosticsOverride,
+  } = params;
+
+  const waterwaysAvailable = isCategoryAvailable(waterwaysStatus);
+  const waterBodiesAvailable = isCategoryAvailable(waterBodiesStatus);
+
+  const allWaterways = waterwaysAvailable ? [...params.waterways] : [];
+  const allWaterBodies = waterBodiesAvailable ? [...params.waterBodies] : [];
+
   allWaterways.sort((a, b) => {
     if (a.hasOfficialName !== b.hasOfficialName) return a.hasOfficialName ? -1 : 1;
     if (a.kind === 'river' && b.kind !== 'river') return -1;
@@ -1400,13 +1264,11 @@ export function parseOverpassHydroResponse(
     return a.distanceToPerimeterKm - b.distanceToPerimeterKm;
   });
 
-  // SIN recortes arbitrarios en estadísticas ni exportaciones: el 100% de las geometrías procesadas se contabilizan.
   const retrievedWaterwaysCount = allWaterways.length;
   const retrievedWaterBodiesCount = allWaterBodies.length;
   const displayedWaterwaysCount = Math.min(retrievedWaterwaysCount, MAX_MAP_DISPLAY_WATERWAYS);
   const displayedWaterBodiesCount = Math.min(retrievedWaterBodiesCount, MAX_MAP_DISPLAY_WATER_BODIES);
 
-  // Distinguir segmentos cartográficos (ways) vs corrientes identificadas (agrupadas por nombre normalizado + tipo)
   const namedStreamKeys = new Set<string>();
   let unnamedWaterwaySegmentsCount = 0;
   for (const w of allWaterways) {
@@ -1433,79 +1295,143 @@ export function parseOverpassHydroResponse(
       : null;
 
   const nearestWaterway =
-    allWaterways.length > 0
+    waterwaysAvailable && allWaterways.length > 0
       ? [...allWaterways].sort((a, b) => a.distanceKm - b.distanceKm)[0]
       : null;
   const nearestWaterBody =
-    allWaterBodies.length > 0
+    waterBodiesAvailable && allWaterBodies.length > 0
       ? [...allWaterBodies].sort((a, b) => a.distanceToPerimeterKm - b.distanceToPerimeterKm)[0]
       : null;
 
-  const queryStatus: 'success_with_results' | 'success_empty' | 'partial' =
-    !waterwaysAvailable || !waterBodiesAvailable
-      ? 'partial'
-      : retrievedWaterwaysCount === 0 && retrievedWaterBodiesCount === 0
-        ? 'success_empty'
-        : 'success_with_results';
+  let queryStatus: LocalHydroNetworkSummary['queryStatus'];
+  const hasBasinsSuccess = hydroBasinsStatus === 'success_with_results';
+  const hasAnySuccessWithResults =
+    waterwaysStatus === 'success_with_results' ||
+    waterBodiesStatus === 'success_with_results' ||
+    hasBasinsSuccess;
+
+  if (waterwaysStatus === 'cancelled' && waterBodiesStatus === 'cancelled') {
+    queryStatus = 'cancelled';
+  } else if (
+    waterwaysStatus === 'not_configured' &&
+    waterBodiesStatus === 'not_configured' &&
+    (!hydroBasinsStatus || hydroBasinsStatus === 'not_configured')
+  ) {
+    queryStatus = 'not_configured';
+  } else if (
+    waterwaysStatus === 'out_of_coverage' &&
+    waterBodiesStatus === 'out_of_coverage' &&
+    (!hydroBasinsStatus || hydroBasinsStatus === 'out_of_coverage')
+  ) {
+    queryStatus = 'out_of_coverage';
+  } else if (waterwaysStatus === 'failed' || waterBodiesStatus === 'failed' || waterwaysStatus === 'cancelled' || waterBodiesStatus === 'cancelled') {
+    queryStatus = 'partial';
+  } else if (hasAnySuccessWithResults) {
+    queryStatus = 'success_with_results';
+  } else {
+    queryStatus = 'success_empty';
+  }
 
   const updatedAt = new Date().toLocaleString('es-MX', {
     dateStyle: 'medium',
     timeStyle: 'medium',
   });
 
-  const diagnostics: HydrologyQueryDiagnostics = options?.diagnostics
+  const mapCategoryToDiagStatus = (
+    st: HydroCategoryStatus
+  ): OverpassSubqueryDiagnostic['status'] => {
+    if (st === 'success_with_results' || st === 'success_empty') return 'success';
+    if (st === 'cancelled') return 'cancelled';
+    if (st === 'out_of_coverage') return 'out_of_coverage';
+    if (st === 'not_configured') return 'not_configured';
+    return 'error';
+  };
+
+  const diagnostics: HydrologyQueryDiagnostics = diagnosticsOverride
     ? {
-        ...options.diagnostics,
+        ...diagnosticsOverride,
         status: queryStatus,
+        selectedSourceMode,
         processedGeometriesCount: retrievedWaterwaysCount + retrievedWaterBodiesCount,
         waterwaysQuery: {
-          ...options.diagnostics.waterwaysQuery,
+          ...diagnosticsOverride.waterwaysQuery,
+          status: mapCategoryToDiagStatus(waterwaysStatus),
+          categoryStatus: waterwaysStatus,
+          sourceId: waterwaysSource.sourceId,
+          sourceLabel: waterwaysSource.sourceLabel,
           processedGeometries: retrievedWaterwaysCount,
+          fromCache: waterwaysSource.fromCache,
+          fallbackUsed: waterwaysSource.fallbackUsed,
         },
         waterBodiesQuery: {
-          ...options.diagnostics.waterBodiesQuery,
+          ...diagnosticsOverride.waterBodiesQuery,
+          status: mapCategoryToDiagStatus(waterBodiesStatus),
+          categoryStatus: waterBodiesStatus,
+          sourceId: waterBodiesSource.sourceId,
+          sourceLabel: waterBodiesSource.sourceLabel,
           processedGeometries: retrievedWaterBodiesCount,
+          fromCache: waterBodiesSource.fromCache,
+          fallbackUsed: waterBodiesSource.fallbackUsed,
         },
         updatedAt,
         fromCache,
       }
     : {
         status: queryStatus,
+        selectedSourceMode,
         serverUsed: endpointUsed,
         serversTried: endpointUsed ? [endpointUsed] : [],
         queryCoordinates: origin,
         searchRadiusKm: radiusKm,
         totalResponseTimeMs: 0,
-        rawElementsReceived: elements.length,
+        rawElementsReceived: rawElementsCount,
         processedGeometriesCount: retrievedWaterwaysCount + retrievedWaterBodiesCount,
         waterwaysQuery: {
           scope: 'waterways',
-          status: waterwaysAvailable ? 'success' : 'error',
+          status: mapCategoryToDiagStatus(waterwaysStatus),
+          categoryStatus: waterwaysStatus,
+          sourceId: waterwaysSource.sourceId,
+          sourceLabel: waterwaysSource.sourceLabel,
           endpointUsed: waterwaysAvailable ? endpointUsed : null,
           responseTimeMs: 0,
-          elementsReceived: waterwaysAvailable ? elements.length : 0,
+          elementsReceived: waterwaysAvailable ? rawElementsCount : 0,
           processedGeometries: retrievedWaterwaysCount,
           attempts: 1,
+          fromCache: waterwaysSource.fromCache,
+          fallbackUsed: waterwaysSource.fallbackUsed,
         },
         waterBodiesQuery: {
           scope: 'waterBodies',
-          status: waterBodiesAvailable ? 'success' : 'error',
+          status: mapCategoryToDiagStatus(waterBodiesStatus),
+          categoryStatus: waterBodiesStatus,
+          sourceId: waterBodiesSource.sourceId,
+          sourceLabel: waterBodiesSource.sourceLabel,
           endpointUsed: waterBodiesAvailable ? endpointUsed : null,
           responseTimeMs: 0,
-          elementsReceived: waterBodiesAvailable ? elements.length : 0,
+          elementsReceived: waterBodiesAvailable ? rawElementsCount : 0,
           processedGeometries: retrievedWaterBodiesCount,
           attempts: 1,
+          fromCache: waterBodiesSource.fromCache,
+          fallbackUsed: waterBodiesSource.fallbackUsed,
         },
         errors: [],
         updatedAt,
         fromCache,
+        fallbackTriggered: waterwaysSource.fallbackUsed || waterBodiesSource.fallbackUsed,
       };
 
   return {
     origin,
     radiusKm,
     searchAreaKm2,
+    selectedSourceMode,
     queryStatus,
+    waterwaysStatus,
+    waterBodiesStatus,
+    waterwaysSource,
+    waterBodiesSource,
+    hydroBasinsStatus,
+    hydroBasinsMatch: hydroBasinsMatch ?? null,
     waterwaysAvailable,
     waterBodiesAvailable,
     waterways: allWaterways,
@@ -1520,7 +1446,7 @@ export function parseOverpassHydroResponse(
     exportedWaterBodiesCount: retrievedWaterBodiesCount,
     truncatedWaterwaysByCap: retrievedWaterwaysCount > MAX_MAP_DISPLAY_WATERWAYS,
     truncatedWaterBodiesByCap: retrievedWaterBodiesCount > MAX_MAP_DISPLAY_WATER_BODIES,
-    overpassRawElementsCount: elements.length,
+    overpassRawElementsCount: rawElementsCount,
     overpassElementCapHit: false,
     waterwaySegmentsCount: retrievedWaterwaysCount,
     distinctNamedStreamsCount,
@@ -1574,12 +1500,27 @@ interface SubqueryExecutionResult {
   errors: string[];
 }
 
+function parseRetryAfterMs(headerVal: string | null, defaultCooldownMs: number): number {
+  if (!headerVal) return defaultCooldownMs;
+  const sec = Number(headerVal.trim());
+  if (Number.isFinite(sec) && sec > 0) {
+    return Math.max(15_000, Math.min(120_000, Math.round(sec * 1000)));
+  }
+  return defaultCooldownMs;
+}
+
 async function executeOverpassSubquery(
   scope: 'waterways' | 'waterBodies',
   query: string,
-  signal?: AbortSignal,
-  preferredEndpointIndex = 0
+  options: {
+    signal?: AbortSignal;
+    preferredEndpointIndex?: number;
+    deadlineMs: number;
+    cooldownMs: number;
+    fetchFn: typeof fetch;
+  }
 ): Promise<SubqueryExecutionResult> {
+  const { signal, preferredEndpointIndex = 0, deadlineMs, cooldownMs, fetchFn } = options;
   const scopeLabel = scope === 'waterways' ? 'Red hidrográfica' : 'Cuerpos de agua';
   const orderedEndpoints =
     preferredEndpointIndex === 1
@@ -1593,90 +1534,114 @@ async function executeOverpassSubquery(
   let lastCategory: OverpassErrorCategory = 'cors_or_network';
   let lastMessage = 'No se pudo completar la consulta en Overpass API.';
 
-  // 3 rondas controladas con cambio automático de servidor y backoff exponencial (recomendado ante HTTP 429/502)
-  const maxPasses = 3;
-
-  for (let pass = 0; pass < maxPasses; pass += 1) {
-    if (pass > 0) {
-      await waitWithAbort(1500 * Math.pow(2, pass - 1), signal);
+  // Máximo OVERPASS_MAX_ATTEMPTS_PER_ENDPOINT (1) intento por servidor; sin reintentos inmediatos ante 429/5xx
+  for (const endpoint of orderedEndpoints) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
     }
 
-    for (const endpoint of orderedEndpoints) {
-      if (signal?.aborted) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
+    const remainingBudgetMs = deadlineMs - Date.now();
+    if (remainingBudgetMs <= 250) {
+      lastCategory = 'budget_exceeded';
+      lastMessage = `Presupuesto máximo de tiempo agotado antes de consultar ${new URL(endpoint).hostname}.`;
+      errors.push(`[${scopeLabel}] ${lastMessage}`);
+      break;
+    }
 
-      attempts += 1;
-      if (!serversTried.includes(endpoint)) {
-        serversTried.push(endpoint);
-      }
+    const activeCooldownMs = getOverpassEndpointCooldownMs(endpoint, scope);
+    if (activeCooldownMs > 0) {
+      lastCategory = 'cooldown_active';
+      const secs = Math.ceil(activeCooldownMs / 1000);
+      lastMessage = `${new URL(endpoint).hostname} en enfriamiento temporal (${secs} s restantes tras HTTP 429/5xx; no se repite de inmediato).`;
+      errors.push(`[${scopeLabel} · ${new URL(endpoint).hostname}] ${lastMessage}`);
+      continue;
+    }
 
-      const controller = new AbortController();
-      let timedOut = false;
-      const timer = globalThis.setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, OVERPASS_CLIENT_TIMEOUT_MS);
+    attempts += 1;
+    if (!serversTried.includes(endpoint)) {
+      serversTried.push(endpoint);
+    }
 
-      const onExternalAbort = () => controller.abort();
-      signal?.addEventListener('abort', onExternalAbort, { once: true });
+    const requestTimeoutMs = Math.min(OVERPASS_CLIENT_TIMEOUT_MS, Math.max(500, remainingBudgetMs));
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = globalThis.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, requestTimeoutMs);
 
-      const attemptStart = Date.now();
+    const onExternalAbort = () => controller.abort();
+    signal?.addEventListener('abort', onExternalAbort, { once: true });
 
-      try {
-        // IMPORTANTE: No enviar encabezado `Accept: application/json` porque overpass-api.de responde HTTP 406.
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+    const attemptStart = Date.now();
+
+    try {
+      // IMPORTANTE: No enviar encabezado `Accept: application/json` porque overpass-api.de responde HTTP 406.
+      const res = await fetchFn(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        },
+        body: `data=${encodeURIComponent(query)}`,
+        signal: controller.signal,
+      });
+
+      const rawText = await res.text();
+      globalThis.clearTimeout(timer);
+      signal?.removeEventListener('abort', onExternalAbort);
+
+      const contentType = res.headers?.get?.('content-type') || '';
+      const validation = validateOverpassPayload(rawText, res.status, contentType);
+
+      if (validation.ok === true) {
+        return {
+          ok: true,
+          elements: validation.elements,
+          diagnostic: {
+            scope,
+            status: 'success',
+            categoryStatus:
+              validation.elements.length > 0 ? 'success_with_results' : 'success_empty',
+            sourceId: 'overpass',
+            sourceLabel: 'OpenStreetMap / Overpass',
+            endpointUsed: endpoint,
+            responseTimeMs: Date.now() - attemptStart,
+            elementsReceived: validation.elements.length,
+            processedGeometries: 0,
+            attempts,
+            fromCache: false,
+            fallbackUsed: false,
           },
-          body: `data=${encodeURIComponent(query)}`,
-          signal: controller.signal,
-        });
-
-        const rawText = await res.text();
-        globalThis.clearTimeout(timer);
-        signal?.removeEventListener('abort', onExternalAbort);
-
-        const contentType = res.headers.get('content-type') || '';
-        const validation = validateOverpassPayload(rawText, res.status, contentType);
-
-        if (validation.ok === true) {
-          return {
-            ok: true,
-            elements: validation.elements,
-            diagnostic: {
-              scope,
-              status: 'success',
-              endpointUsed: endpoint,
-              responseTimeMs: Date.now() - attemptStart,
-              elementsReceived: validation.elements.length,
-              processedGeometries: 0,
-              attempts,
-            },
-            serversTried,
-            errors,
-          };
-        } else if (validation.ok === false) {
-          lastCategory = validation.errorCategory;
-          lastMessage = validation.errorMessage;
-          errors.push(`[${scopeLabel} · ${new URL(endpoint).hostname}] ${validation.errorMessage}`);
+          serversTried,
+          errors,
+        };
+      } else {
+        lastCategory = validation.errorCategory;
+        lastMessage = validation.errorMessage;
+        errors.push(`[${scopeLabel} · ${new URL(endpoint).hostname}] ${validation.errorMessage}`);
+        if (validation.cooldownRecommended && cooldownMs > 0) {
+          const retryAfterHeader = res.headers?.get?.('retry-after') ?? null;
+          const appliedCooldown = parseRetryAfterMs(retryAfterHeader, cooldownMs);
+          endpointCooldownUntil.set(`${endpoint}::${scope}`, Date.now() + appliedCooldown);
         }
-      } catch (err) {
-        globalThis.clearTimeout(timer);
-        signal?.removeEventListener('abort', onExternalAbort);
-        if (signal?.aborted) throw err;
-
-        if (timedOut) {
-          lastCategory = 'timeout';
-          lastMessage = `Tiempo de espera agotado (${Math.round(OVERPASS_CLIENT_TIMEOUT_MS / 1000)} s) esperando respuesta de ${new URL(endpoint).hostname}.`;
-        } else {
-          lastCategory = 'cors_or_network';
-          const detail = err instanceof Error ? err.message : 'Fallo de red o CORS';
-          lastMessage = `Error de conexión/CORS con ${new URL(endpoint).hostname}: ${detail}`;
-        }
-        errors.push(`[${scopeLabel} · ${new URL(endpoint).hostname}] ${lastMessage}`);
       }
+    } catch (err) {
+      globalThis.clearTimeout(timer);
+      signal?.removeEventListener('abort', onExternalAbort);
+      if (signal?.aborted) throw err;
+
+      if (timedOut) {
+        lastCategory = remainingBudgetMs <= OVERPASS_CLIENT_TIMEOUT_MS ? 'budget_exceeded' : 'timeout';
+        lastMessage =
+          lastCategory === 'budget_exceeded'
+            ? `Presupuesto máximo de tiempo agotado esperando respuesta de ${new URL(endpoint).hostname}.`
+            : `Tiempo de espera agotado (${Math.round(requestTimeoutMs / 1000)} s) esperando respuesta de ${new URL(endpoint).hostname}.`;
+      } else {
+        lastCategory = 'cors_or_network';
+        const detail = err instanceof Error ? err.message : 'Fallo de red o CORS';
+        lastMessage = `Error de conexión/CORS con ${new URL(endpoint).hostname}: ${detail}`;
+      }
+      errors.push(`[${scopeLabel} · ${new URL(endpoint).hostname}] ${lastMessage}`);
     }
   }
 
@@ -1686,11 +1651,16 @@ async function executeOverpassSubquery(
     diagnostic: {
       scope,
       status: 'error',
+      categoryStatus: 'failed',
+      sourceId: null,
+      sourceLabel: 'No disponible',
       endpointUsed: null,
       responseTimeMs: Date.now() - startedAt,
       elementsReceived: 0,
       processedGeometries: 0,
       attempts,
+      fromCache: false,
+      fallbackUsed: false,
       errorCategory: lastCategory,
       errorMessage: lastMessage,
     },
@@ -1699,71 +1669,603 @@ async function executeOverpassSubquery(
   };
 }
 
-export async function fetchLocalHydroNetwork(
+export interface FetchHydroNetworkOptions {
+  sourceMode?: HydroSourceOptionId;
+  retryScope?: 'both' | 'waterways' | 'waterBodies';
+  existingSummary?: LocalHydroNetworkSummary | null;
+  sourceDatasets?: Partial<Record<HydroConcreteSourceId, UserImportedHydroLayer>>;
+  manifestEntries?: HydroStaticManifestEntry[];
+  bypassCache?: boolean;
+  signal?: AbortSignal;
+  totalBudgetMs?: number;
+  cooldownMs?: number;
+  fetchFn?: typeof fetch;
+}
+
+function buildCategoryCacheKey(
   coords: Coordinates,
   radiusKm: number,
-  signal?: AbortSignal,
-  bypassCache = false
+  sourceId: HydroConcreteSourceId
+): string {
+  return `${coords.lat.toFixed(4)},${coords.lng.toFixed(4)}|r=${radiusKm}|src=${sourceId}`;
+}
+
+function makeOverpassProvenance(
+  category: 'waterways' | 'waterBodies',
+  status: HydroCategoryStatus,
+  endpointUsed: string | null,
+  fromCache: boolean,
+  detailMessage: string
+): HydroCategoryProvenance {
+  const meta = HYDRO_SOURCE_CATALOG.overpass;
+  const available = isCategoryAvailable(status);
+  return {
+    category,
+    status,
+    sourceId: available ? 'overpass' : null,
+    sourceLabel: available ? meta.label : 'No disponible (Overpass)',
+    scaleOrResolution: meta.scaleOrResolution,
+    coverage: meta.coverageDescription,
+    limitations: meta.limitations,
+    dateOrVersion: meta.defaultDateOrVersion,
+    fromCache,
+    fallbackUsed: false,
+    detailMessage: endpointUsed && available ? `${detailMessage} (${endpointUsed})` : detailMessage,
+  };
+}
+
+/**
+ * Orquestador principal del módulo Hidrología:
+ * - Soporta las 7 opciones del selector («Automática», «OpenStreetMap / Overpass»,
+ *   «HydroRIVERS», «HydroLAKES», «HydroBASINS», «Cartografía oficial INEGI»,
+ *   «Archivos vectoriales del usuario»).
+ * - Caché independiente por categoría (red hidrográfica vs cuerpos de agua).
+ * - Reintento selectivo exclusivo de la categoría fallida sin repetir la exitosa.
+ * - Presupuesto máximo de tiempo y enfriamiento ante HTTP 429/5xx.
+ * - Respaldo automático en modo Automática sin mezclar ni sumar redes de fuentes distintas.
+ */
+export async function fetchHydroNetworkBySource(
+  coords: Coordinates,
+  radiusKm: number,
+  options: FetchHydroNetworkOptions = {}
 ): Promise<LocalHydroNetworkSummary> {
-  const cacheKey = `${coords.lat.toFixed(4)},${coords.lng.toFixed(4)}|r=${radiusKm}`;
-  if (!bypassCache) {
-    const cached = overpassCache.get(cacheKey);
-    if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
-      return {
-        ...cached.data,
+  const sourceMode: HydroSourceOptionId = options.sourceMode ?? 'auto';
+  const retryScope = options.retryScope ?? 'both';
+  const existing = options.existingSummary ?? null;
+  const sourceDatasets = options.sourceDatasets ?? {};
+  const manifestEntries = options.manifestEntries ?? [];
+  const bypassCache = options.bypassCache ?? false;
+  const signal = options.signal;
+  const totalBudgetMs = options.totalBudgetMs ?? OVERPASS_TOTAL_BUDGET_MS;
+  const cooldownMs = options.cooldownMs ?? OVERPASS_ENDPOINT_COOLDOWN_MS;
+  const fetchFn = options.fetchFn ?? globalThis.fetch.bind(globalThis);
+
+  const manifestById = new Map<HydroConcreteSourceId, HydroStaticManifestEntry>();
+  for (const entry of manifestEntries) {
+    manifestById.set(entry.sourceId, entry);
+  }
+
+  // --------------------------------------------------------------------------
+  // RAMA A: Fuentes alternativas directas (0 llamadas a Overpass API)
+  // --------------------------------------------------------------------------
+  if (sourceMode !== 'auto' && sourceMode !== 'overpass') {
+    const alt = await queryAlternativeHydroSource(sourceMode, coords, radiusKm, {
+      localDataset: sourceDatasets[sourceMode] ?? null,
+      manifestEntry: manifestById.get(sourceMode) ?? null,
+      signal,
+    });
+
+    const wwProv: HydroCategoryProvenance = {
+      category: 'waterways',
+      status: alt.waterwaysStatus,
+      sourceId: isCategoryAvailable(alt.waterwaysStatus) ? alt.sourceId : null,
+      sourceLabel: alt.sourceLabel,
+      scaleOrResolution: alt.scaleOrResolution,
+      coverage: alt.coverage,
+      limitations: alt.limitations,
+      dateOrVersion: alt.dateOrVersion,
+      fromCache: false,
+      fallbackUsed: false,
+      detailMessage: alt.detailMessage,
+    };
+
+    const wbProv: HydroCategoryProvenance = {
+      category: 'waterBodies',
+      status: alt.waterBodiesStatus,
+      sourceId: isCategoryAvailable(alt.waterBodiesStatus) ? alt.sourceId : null,
+      sourceLabel: alt.sourceLabel,
+      scaleOrResolution: alt.scaleOrResolution,
+      coverage: alt.coverage,
+      limitations: alt.limitations,
+      dateOrVersion: alt.dateOrVersion,
+      fromCache: false,
+      fallbackUsed: false,
+      detailMessage: alt.detailMessage,
+    };
+
+    const updatedAt = new Date().toLocaleString('es-MX', {
+      dateStyle: 'medium',
+      timeStyle: 'medium',
+    });
+
+    const baseDiagnostics: HydrologyQueryDiagnostics = {
+      status:
+        alt.waterwaysStatus === 'not_configured' &&
+        alt.waterBodiesStatus === 'not_configured' &&
+        alt.basinsStatus === 'not_configured'
+          ? 'not_configured'
+          : alt.waterwaysStatus === 'out_of_coverage' &&
+              alt.waterBodiesStatus === 'out_of_coverage' &&
+              alt.basinsStatus === 'out_of_coverage'
+            ? 'out_of_coverage'
+            : alt.waterways.length > 0 || alt.waterBodies.length > 0 || alt.basinMatch
+              ? 'success_with_results'
+              : 'success_empty',
+      selectedSourceMode: sourceMode,
+      serverUsed: alt.endpointOrFileUsed,
+      serversTried: [alt.endpointOrFileUsed],
+      queryCoordinates: coords,
+      searchRadiusKm: radiusKm,
+      totalResponseTimeMs: alt.responseTimeMs,
+      timeBudgetMs: totalBudgetMs,
+      rawElementsReceived: alt.rawElementsCount,
+      processedGeometriesCount: alt.waterways.length + alt.waterBodies.length,
+      waterwaysQuery: {
+        scope: 'waterways',
+        status: isCategoryAvailable(alt.waterwaysStatus)
+          ? 'success'
+          : alt.waterwaysStatus === 'not_configured'
+            ? 'not_configured'
+            : 'out_of_coverage',
+        categoryStatus: alt.waterwaysStatus,
+        sourceId: alt.sourceId,
+        sourceLabel: alt.sourceLabel,
+        endpointUsed: alt.endpointOrFileUsed,
+        responseTimeMs: alt.responseTimeMs,
+        elementsReceived: alt.rawElementsCount,
+        processedGeometries: alt.waterways.length,
+        attempts: 1,
+        fromCache: false,
+        fallbackUsed: false,
+        errorMessage: isCategoryAvailable(alt.waterwaysStatus) ? undefined : alt.detailMessage,
+      },
+      waterBodiesQuery: {
+        scope: 'waterBodies',
+        status: isCategoryAvailable(alt.waterBodiesStatus)
+          ? 'success'
+          : alt.waterBodiesStatus === 'not_configured'
+            ? 'not_configured'
+            : 'out_of_coverage',
+        categoryStatus: alt.waterBodiesStatus,
+        sourceId: alt.sourceId,
+        sourceLabel: alt.sourceLabel,
+        endpointUsed: alt.endpointOrFileUsed,
+        responseTimeMs: alt.responseTimeMs,
+        elementsReceived: alt.rawElementsCount,
+        processedGeometries: alt.waterBodies.length,
+        attempts: 1,
+        fromCache: false,
+        fallbackUsed: false,
+        errorMessage: isCategoryAvailable(alt.waterBodiesStatus) ? undefined : alt.detailMessage,
+      },
+      errors: [],
+      updatedAt,
+      fromCache: false,
+      fallbackTriggered: false,
+      fallbackReason: null,
+    };
+
+    return assembleHydroNetworkSummary({
+      origin: coords,
+      radiusKm,
+      selectedSourceMode: sourceMode,
+      waterways: alt.waterways,
+      waterBodies: alt.waterBodies,
+      waterwaysStatus: alt.waterwaysStatus,
+      waterBodiesStatus: alt.waterBodiesStatus,
+      waterwaysSource: wwProv,
+      waterBodiesSource: wbProv,
+      hydroBasinsStatus: sourceMode === 'hydrobasins' || alt.basinMatch ? alt.basinsStatus : undefined,
+      hydroBasinsMatch: alt.basinMatch,
+      endpointUsed: alt.endpointOrFileUsed,
+      rawElementsCount: alt.rawElementsCount,
+      fromCache: false,
+      diagnosticsOverride: baseDiagnostics,
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // RAMA B: Overpass API (modo 'overpass' o 'auto' con respaldo automático)
+  //         + Caché independiente por categoría + Reintento selectivo
+  // --------------------------------------------------------------------------
+  const totalStart = Date.now();
+  const deadlineMs = totalStart + totalBudgetMs;
+
+  const wwCacheKey = buildCategoryCacheKey(coords, radiusKm, 'overpass');
+  const wbCacheKey = buildCategoryCacheKey(coords, radiusKm, 'overpass');
+
+  const queryWaterwaysNow = retryScope === 'both' || retryScope === 'waterways';
+  const queryWaterBodiesNow = retryScope === 'both' || retryScope === 'waterBodies';
+
+  let wwFeatures: HydroWaterwayFeature[] = [];
+  let wwStatus: HydroCategoryStatus = 'failed';
+  let wwProvenance: HydroCategoryProvenance = makeOverpassProvenance(
+    'waterways',
+    'failed',
+    null,
+    false,
+    'Sin ejecutar'
+  );
+  let wwDiag: OverpassSubqueryDiagnostic = {
+    scope: 'waterways',
+    status: 'error',
+    categoryStatus: 'failed',
+    sourceId: null,
+    sourceLabel: 'No disponible',
+    endpointUsed: null,
+    responseTimeMs: 0,
+    elementsReceived: 0,
+    processedGeometries: 0,
+    attempts: 0,
+  };
+  let wwRawCount = 0;
+
+  let wbFeatures: HydroWaterBodyFeature[] = [];
+  let wbStatus: HydroCategoryStatus = 'failed';
+  let wbProvenance: HydroCategoryProvenance = makeOverpassProvenance(
+    'waterBodies',
+    'failed',
+    null,
+    false,
+    'Sin ejecutar'
+  );
+  let wbDiag: OverpassSubqueryDiagnostic = {
+    scope: 'waterBodies',
+    status: 'error',
+    categoryStatus: 'failed',
+    sourceId: null,
+    sourceLabel: 'No disponible',
+    endpointUsed: null,
+    responseTimeMs: 0,
+    elementsReceived: 0,
+    processedGeometries: 0,
+    attempts: 0,
+  };
+  let wbRawCount = 0;
+
+  const serversTried = new Set<string>();
+  const allErrors: string[] = [];
+  let fallbackTriggered = false;
+  const fallbackReasons: string[] = [];
+
+  // Reutilizar categoría preservada cuando el usuario reintenta exclusivamente la otra
+  if (!queryWaterwaysNow && existing) {
+    wwFeatures = existing.waterways;
+    wwStatus =
+      existing.waterwaysStatus ??
+      (existing.waterwaysAvailable
+        ? existing.waterways.length > 0
+          ? 'success_with_results'
+          : 'success_empty'
+        : 'failed');
+    wwProvenance =
+      existing.waterwaysSource ??
+      makeOverpassProvenance('waterways', wwStatus, existing.endpointUsed, true, 'Conservado de consulta previa');
+    wwDiag = {
+      ...existing.diagnostics.waterwaysQuery,
+      fromCache: true,
+    };
+    wwRawCount = existing.diagnostics.waterwaysQuery.elementsReceived;
+  }
+
+  if (!queryWaterBodiesNow && existing) {
+    wbFeatures = existing.waterBodies;
+    wbStatus =
+      existing.waterBodiesStatus ??
+      (existing.waterBodiesAvailable
+        ? existing.waterBodies.length > 0
+          ? 'success_with_results'
+          : 'success_empty'
+        : 'failed');
+    wbProvenance =
+      existing.waterBodiesSource ??
+      makeOverpassProvenance('waterBodies', wbStatus, existing.endpointUsed, true, 'Conservado de consulta previa');
+    wbDiag = {
+      ...existing.diagnostics.waterBodiesQuery,
+      fromCache: true,
+    };
+    wbRawCount = existing.diagnostics.waterBodiesQuery.elementsReceived;
+  }
+
+  // Verificar cachés independientes por categoría (solo cuando corresponde consultar)
+  let wwResolved = !queryWaterwaysNow;
+  let wbResolved = !queryWaterBodiesNow;
+
+  if (!wwResolved && !bypassCache) {
+    const cachedWw = waterwaysCategoryCache.get(wwCacheKey);
+    if (cachedWw && Date.now() - cachedWw.ts < CACHE_TTL_MS) {
+      wwFeatures = cachedWw.features;
+      wwStatus = cachedWw.features.length > 0 ? 'success_with_results' : 'success_empty';
+      wwProvenance = { ...cachedWw.provenance, fromCache: true };
+      wwRawCount = cachedWw.rawElementsCount;
+      wwDiag = {
+        scope: 'waterways',
+        status: 'success',
+        categoryStatus: wwStatus,
+        sourceId: cachedWw.sourceId,
+        sourceLabel: cachedWw.sourceLabel,
+        endpointUsed: cachedWw.endpointUsed,
+        responseTimeMs: 0,
+        elementsReceived: cachedWw.rawElementsCount,
+        processedGeometries: cachedWw.features.length,
+        attempts: 0,
         fromCache: true,
-        diagnostics: {
-          ...cached.data.diagnostics,
-          fromCache: true,
-        },
+        fallbackUsed: cachedWw.provenance.fallbackUsed,
       };
+      serversTried.add(cachedWw.endpointUsed);
+      wwResolved = true;
     }
   }
 
-  // Limitación de frecuencia (rate-limit) respetando cancelación
-  const elapsed = Date.now() - lastOverpassRequestAt;
-  if (elapsed < OVERPASS_MIN_INTERVAL_MS) {
-    await waitWithAbort(OVERPASS_MIN_INTERVAL_MS - elapsed, signal);
+  if (!wbResolved && !bypassCache) {
+    const cachedWb = waterBodiesCategoryCache.get(wbCacheKey);
+    if (cachedWb && Date.now() - cachedWb.ts < CACHE_TTL_MS) {
+      wbFeatures = cachedWb.features;
+      wbStatus = cachedWb.features.length > 0 ? 'success_with_results' : 'success_empty';
+      wbProvenance = { ...cachedWb.provenance, fromCache: true };
+      wbRawCount = cachedWb.rawElementsCount;
+      wbDiag = {
+        scope: 'waterBodies',
+        status: 'success',
+        categoryStatus: wbStatus,
+        sourceId: cachedWb.sourceId,
+        sourceLabel: cachedWb.sourceLabel,
+        endpointUsed: cachedWb.endpointUsed,
+        responseTimeMs: 0,
+        elementsReceived: cachedWb.rawElementsCount,
+        processedGeometries: cachedWb.features.length,
+        attempts: 0,
+        fromCache: true,
+        fallbackUsed: cachedWb.provenance.fallbackUsed,
+      };
+      serversTried.add(cachedWb.endpointUsed);
+      wbResolved = true;
+    }
   }
-  lastOverpassRequestAt = Date.now();
 
-  const totalStart = Date.now();
-  const waterwaysQueryStr = buildWaterwaysOverpassQuery(coords, radiusKm);
-  const waterBodiesQueryStr = buildWaterBodiesOverpassQuery(coords, radiusKm);
+  // Aplicar pausa mínima solo si realmente haremos peticiones HTTP a Overpass
+  if (!wwResolved || !wbResolved) {
+    const elapsed = Date.now() - lastOverpassRequestAt;
+    if (elapsed < OVERPASS_MIN_INTERVAL_MS && lastOverpassRequestAt > 0) {
+      const waitMs = Math.min(OVERPASS_MIN_INTERVAL_MS - elapsed, Math.max(0, deadlineMs - Date.now() - 300));
+      if (waitMs > 0) await waitWithAbort(waitMs, signal);
+    }
+    lastOverpassRequestAt = Date.now();
+  }
 
-  // Ejecutar subconsultas independientes secuencialmente (evita saturar 2 slots simultáneos y HTTP 429 en overpass-api.de)
-  const waterwaysRes = await executeOverpassSubquery('waterways', waterwaysQueryStr, signal, 0);
+  let preferredEndpointIdx = 0;
 
-  // Pequeña pausa cortés entre subconsultas; priorizar el servidor que acaba de responder bien
-  await waitWithAbort(300, signal);
-  const preferredIdx =
-    waterwaysRes.diagnostic.endpointUsed === OVERPASS_ENDPOINTS[1] ? 1 : 0;
-  const waterBodiesRes = await executeOverpassSubquery(
-    'waterBodies',
-    waterBodiesQueryStr,
-    signal,
-    preferredIdx
-  );
+  // Subconsulta 1: Red hidrográfica (Overpass)
+  if (!wwResolved) {
+    const wwQueryStr = buildWaterwaysOverpassQuery(coords, radiusKm);
+    const wwRes = await executeOverpassSubquery('waterways', wwQueryStr, {
+      signal,
+      preferredEndpointIndex: preferredEndpointIdx,
+      deadlineMs,
+      cooldownMs,
+      fetchFn,
+    });
+    wwRes.serversTried.forEach((s) => serversTried.add(s));
+    allErrors.push(...wwRes.errors);
+    wwDiag = wwRes.diagnostic;
+
+    if (wwRes.ok) {
+      const parsedSingle = parseOverpassHydroResponse(
+        wwRes.elements,
+        coords,
+        radiusKm,
+        wwRes.diagnostic.endpointUsed || OVERPASS_ENDPOINTS[0],
+        false,
+        { waterwaysAvailable: true, waterBodiesAvailable: false }
+      );
+      wwFeatures = parsedSingle.waterways;
+      wwStatus = wwFeatures.length > 0 ? 'success_with_results' : 'success_empty';
+      wwRawCount = wwRes.elements.length;
+      wwProvenance = makeOverpassProvenance(
+        'waterways',
+        wwStatus,
+        wwRes.diagnostic.endpointUsed,
+        false,
+        'Consulta en vivo Overpass API'
+      );
+      wwDiag.processedGeometries = wwFeatures.length;
+      wwDiag.categoryStatus = wwStatus;
+      preferredEndpointIdx = wwRes.diagnostic.endpointUsed === OVERPASS_ENDPOINTS[1] ? 1 : 0;
+
+      // Guardar en caché independiente de red hidrográfica inmediatamente
+      waterwaysCategoryCache.set(wwCacheKey, {
+        ts: Date.now(),
+        features: wwFeatures,
+        rawElementsCount: wwRawCount,
+        endpointUsed: wwRes.diagnostic.endpointUsed || OVERPASS_ENDPOINTS[0],
+        sourceId: 'overpass',
+        sourceLabel: HYDRO_SOURCE_CATALOG.overpass.label,
+        provenance: wwProvenance,
+      });
+      trimCache(waterwaysCategoryCache);
+    } else if (sourceMode === 'auto') {
+      // Respaldo automático SOLO hacia fuentes alternativas realmente disponibles (sin mezclar fuentes)
+      const candidates: HydroConcreteSourceId[] = ['inegi', 'hydrorivers', 'user_vectors'];
+      for (const candId of candidates) {
+        const hasLocal = Boolean(sourceDatasets[candId]);
+        const m = manifestById.get(candId);
+        const hasHosted = Boolean(m?.configured && m.files.length > 0);
+        if (!hasLocal && !hasHosted) continue;
+
+        const alt = await queryAlternativeHydroSource(candId, coords, radiusKm, {
+          localDataset: sourceDatasets[candId] ?? null,
+          manifestEntry: m ?? null,
+          signal,
+        });
+        if (isCategoryAvailable(alt.waterwaysStatus)) {
+          wwFeatures = alt.waterways;
+          wwStatus = alt.waterwaysStatus;
+          wwRawCount = alt.rawElementsCount;
+          wwProvenance = {
+            category: 'waterways',
+            status: wwStatus,
+            sourceId: alt.sourceId,
+            sourceLabel: alt.sourceLabel,
+            scaleOrResolution: alt.scaleOrResolution,
+            coverage: alt.coverage,
+            limitations: alt.limitations,
+            dateOrVersion: alt.dateOrVersion,
+            fromCache: false,
+            fallbackUsed: true,
+            detailMessage: `Respaldo automático tras fallo de Overpass: ${alt.detailMessage}`,
+          };
+          wwDiag = {
+            scope: 'waterways',
+            status: 'success',
+            categoryStatus: wwStatus,
+            sourceId: alt.sourceId,
+            sourceLabel: alt.sourceLabel,
+            endpointUsed: alt.endpointOrFileUsed,
+            responseTimeMs: wwRes.diagnostic.responseTimeMs + alt.responseTimeMs,
+            elementsReceived: alt.rawElementsCount,
+            processedGeometries: wwFeatures.length,
+            attempts: wwRes.diagnostic.attempts + 1,
+            fromCache: false,
+            fallbackUsed: true,
+          };
+          serversTried.add(alt.endpointOrFileUsed);
+          fallbackTriggered = true;
+          fallbackReasons.push(`Red hidrográfica respaldada con ${alt.sourceLabel}`);
+          break;
+        }
+      }
+    }
+  }
+
+  // Subconsulta 2: Cuerpos de agua (Overpass)
+  if (!wbResolved) {
+    if (!wwResolved && deadlineMs - Date.now() > 600) {
+      await waitWithAbort(250, signal);
+    }
+    const wbQueryStr = buildWaterBodiesOverpassQuery(coords, radiusKm);
+    const wbRes = await executeOverpassSubquery('waterBodies', wbQueryStr, {
+      signal,
+      preferredEndpointIndex: preferredEndpointIdx,
+      deadlineMs,
+      cooldownMs,
+      fetchFn,
+    });
+    wbRes.serversTried.forEach((s) => serversTried.add(s));
+    allErrors.push(...wbRes.errors);
+    wbDiag = wbRes.diagnostic;
+
+    if (wbRes.ok) {
+      const parsedSingle = parseOverpassHydroResponse(
+        wbRes.elements,
+        coords,
+        radiusKm,
+        wbRes.diagnostic.endpointUsed || OVERPASS_ENDPOINTS[0],
+        false,
+        { waterwaysAvailable: false, waterBodiesAvailable: true }
+      );
+      wbFeatures = parsedSingle.waterBodies;
+      wbStatus = wbFeatures.length > 0 ? 'success_with_results' : 'success_empty';
+      wbRawCount = wbRes.elements.length;
+      wbProvenance = makeOverpassProvenance(
+        'waterBodies',
+        wbStatus,
+        wbRes.diagnostic.endpointUsed,
+        false,
+        'Consulta en vivo Overpass API'
+      );
+      wbDiag.processedGeometries = wbFeatures.length;
+      wbDiag.categoryStatus = wbStatus;
+
+      // Guardar en caché independiente de cuerpos de agua inmediatamente
+      waterBodiesCategoryCache.set(wbCacheKey, {
+        ts: Date.now(),
+        features: wbFeatures,
+        rawElementsCount: wbRawCount,
+        endpointUsed: wbRes.diagnostic.endpointUsed || OVERPASS_ENDPOINTS[0],
+        sourceId: 'overpass',
+        sourceLabel: HYDRO_SOURCE_CATALOG.overpass.label,
+        provenance: wbProvenance,
+      });
+      trimCache(waterBodiesCategoryCache);
+    } else if (sourceMode === 'auto') {
+      const candidates: HydroConcreteSourceId[] = ['inegi', 'hydrolakes', 'user_vectors'];
+      for (const candId of candidates) {
+        const hasLocal = Boolean(sourceDatasets[candId]);
+        const m = manifestById.get(candId);
+        const hasHosted = Boolean(m?.configured && m.files.length > 0);
+        if (!hasLocal && !hasHosted) continue;
+
+        const alt = await queryAlternativeHydroSource(candId, coords, radiusKm, {
+          localDataset: sourceDatasets[candId] ?? null,
+          manifestEntry: m ?? null,
+          signal,
+        });
+        if (isCategoryAvailable(alt.waterBodiesStatus)) {
+          wbFeatures = alt.waterBodies;
+          wbStatus = alt.waterBodiesStatus;
+          wbRawCount = alt.rawElementsCount;
+          wbProvenance = {
+            category: 'waterBodies',
+            status: wbStatus,
+            sourceId: alt.sourceId,
+            sourceLabel: alt.sourceLabel,
+            scaleOrResolution: alt.scaleOrResolution,
+            coverage: alt.coverage,
+            limitations: alt.limitations,
+            dateOrVersion: alt.dateOrVersion,
+            fromCache: false,
+            fallbackUsed: true,
+            detailMessage: `Respaldo automático tras fallo de Overpass: ${alt.detailMessage}`,
+          };
+          wbDiag = {
+            scope: 'waterBodies',
+            status: 'success',
+            categoryStatus: wbStatus,
+            sourceId: alt.sourceId,
+            sourceLabel: alt.sourceLabel,
+            endpointUsed: alt.endpointOrFileUsed,
+            responseTimeMs: wbRes.diagnostic.responseTimeMs + alt.responseTimeMs,
+            elementsReceived: alt.rawElementsCount,
+            processedGeometries: wbFeatures.length,
+            attempts: wbRes.diagnostic.attempts + 1,
+            fromCache: false,
+            fallbackUsed: true,
+          };
+          serversTried.add(alt.endpointOrFileUsed);
+          fallbackTriggered = true;
+          fallbackReasons.push(`Cuerpos de agua respaldados con ${alt.sourceLabel}`);
+          break;
+        }
+      }
+    }
+  }
 
   const totalResponseTimeMs = Date.now() - totalStart;
-  const serversTried = Array.from(
-    new Set([...waterwaysRes.serversTried, ...waterBodiesRes.serversTried])
-  );
-  const allErrors = [...waterwaysRes.errors, ...waterBodiesRes.errors];
   const updatedAt = new Date().toLocaleString('es-MX', {
     dateStyle: 'medium',
     timeStyle: 'medium',
   });
 
-  // Si AMBAS subconsultas fallaron: JAMÁS devolver ceros; propagar error clasificado con diagnóstico completo
-  if (!waterwaysRes.ok && !waterBodiesRes.ok) {
-    const categories = [
-      waterwaysRes.diagnostic.errorCategory,
-      waterBodiesRes.diagnostic.errorCategory,
-    ];
+  const wwOk = isCategoryAvailable(wwStatus);
+  const wbOk = isCategoryAvailable(wbStatus);
+
+  // Si AMBAS categorías fallaron: JAMÁS devolver ceros; propagar error clasificado con diagnóstico completo
+  if (!wwOk && !wbOk) {
+    const categories = [wwDiag.errorCategory, wbDiag.errorCategory];
     const isServiceUnavailable = categories.some(
       (c) =>
         c === 'service_unavailable' ||
+        c === 'cooldown_active' ||
         c === 'overpass_remark' ||
         c === 'http_error' ||
         c === 'invalid_json'
@@ -1774,83 +2276,96 @@ export async function fetchLocalHydroNetwork(
 
     const diagnostics: HydrologyQueryDiagnostics = {
       status: failureStatus,
-      serverUsed: 'Ninguno (todos los servidores fallaron)',
-      serversTried,
+      selectedSourceMode: sourceMode,
+      serverUsed: 'Ninguno (servidores Overpass fallaron o en enfriamiento)',
+      serversTried: Array.from(serversTried),
       queryCoordinates: coords,
       searchRadiusKm: radiusKm,
       totalResponseTimeMs,
+      timeBudgetMs: totalBudgetMs,
       rawElementsReceived: 0,
       processedGeometriesCount: 0,
-      waterwaysQuery: waterwaysRes.diagnostic,
-      waterBodiesQuery: waterBodiesRes.diagnostic,
+      waterwaysQuery: wwDiag,
+      waterBodiesQuery: wbDiag,
       errors: allErrors,
       updatedAt,
       fromCache: false,
+      fallbackTriggered: false,
+      fallbackReason:
+        sourceMode === 'auto'
+          ? 'No hay fuentes alternativas alojadas o cargadas localmente para respaldo automático.'
+          : null,
     };
 
     const userMessage =
       failureStatus === 'service_unavailable'
-        ? 'Los servidores de Overpass API están saturados o devolvieron un error interno. Intenta nuevamente en unos momentos.'
-        : 'No se pudo establecer conexión con los servidores de Overpass API (red, CORS o tiempo de espera agotado).';
+        ? 'Los servidores públicos de Overpass API están saturados, en enfriamiento temporal o devolvieron un error interno. Puedes esperar unos momentos, reintentar o seleccionar una fuente alternativa / importar un archivo vectorial local (.fgb, .geojson, .kml).'
+        : 'No se pudo completar la consulta en Overpass API dentro del presupuesto de tiempo establecido (red, CORS o tiempo agotado).';
 
     throw new OverpassFetchError(userMessage, failureStatus, diagnostics);
   }
 
-  const combinedElements: OverpassElement[] = [
-    ...(waterwaysRes.ok ? waterwaysRes.elements : []),
-    ...(waterBodiesRes.ok ? waterBodiesRes.elements : []),
-  ];
-
-  const activeServers = Array.from(
+  const activeEndpoints = Array.from(
     new Set(
-      [waterwaysRes.diagnostic.endpointUsed, waterBodiesRes.diagnostic.endpointUsed].filter(
-        (s): s is string => Boolean(s)
-      )
+      [wwDiag.endpointUsed, wbDiag.endpointUsed].filter((s): s is string => Boolean(s))
     )
   );
-  const serverUsedLabel = activeServers.join(' + ');
+  const serverUsedLabel = activeEndpoints.join(' + ') || 'Fuente local / caché';
+  const bothFromCache = Boolean(wwDiag.fromCache && wbDiag.fromCache);
 
   const baseDiagnostics: HydrologyQueryDiagnostics = {
     status:
-      !waterwaysRes.ok || !waterBodiesRes.ok
+      !wwOk || !wbOk
         ? 'partial'
-        : combinedElements.length === 0
+        : wwFeatures.length === 0 && wbFeatures.length === 0
           ? 'success_empty'
           : 'success_with_results',
+    selectedSourceMode: sourceMode,
     serverUsed: serverUsedLabel,
-    serversTried,
+    serversTried: Array.from(serversTried),
     queryCoordinates: coords,
     searchRadiusKm: radiusKm,
     totalResponseTimeMs,
-    rawElementsReceived: combinedElements.length,
-    processedGeometriesCount: 0,
-    waterwaysQuery: waterwaysRes.diagnostic,
-    waterBodiesQuery: waterBodiesRes.diagnostic,
+    timeBudgetMs: totalBudgetMs,
+    rawElementsReceived: wwRawCount + wbRawCount,
+    processedGeometriesCount: wwFeatures.length + wbFeatures.length,
+    waterwaysQuery: wwDiag,
+    waterBodiesQuery: wbDiag,
     errors: allErrors,
     updatedAt,
-    fromCache: false,
+    fromCache: bothFromCache,
+    fallbackTriggered,
+    fallbackReason: fallbackReasons.length > 0 ? fallbackReasons.join(' · ') : null,
   };
 
-  const parsed = parseOverpassHydroResponse(
-    combinedElements,
-    coords,
+  return assembleHydroNetworkSummary({
+    origin: coords,
     radiusKm,
-    serverUsedLabel,
-    false,
-    {
-      waterwaysAvailable: waterwaysRes.ok,
-      waterBodiesAvailable: waterBodiesRes.ok,
-      diagnostics: baseDiagnostics,
-    }
-  );
+    selectedSourceMode: sourceMode,
+    waterways: wwFeatures,
+    waterBodies: wbFeatures,
+    waterwaysStatus: wwStatus,
+    waterBodiesStatus: wbStatus,
+    waterwaysSource: wwProvenance,
+    waterBodiesSource: wbProvenance,
+    endpointUsed: serverUsedLabel,
+    rawElementsCount: wwRawCount + wbRawCount,
+    fromCache: bothFromCache,
+    diagnosticsOverride: baseDiagnostics,
+  });
+}
 
-  // Solo almacenar en caché consultas completas exitosas (nunca resultados parciales ni errores)
-  if (parsed.queryStatus !== 'partial') {
-    overpassCache.set(cacheKey, { ts: Date.now(), data: parsed });
-    trimCache(overpassCache);
-  }
-
-  return parsed;
+export async function fetchLocalHydroNetwork(
+  coords: Coordinates,
+  radiusKm: number,
+  signal?: AbortSignal,
+  bypassCache = false
+): Promise<LocalHydroNetworkSummary> {
+  return fetchHydroNetworkBySource(coords, radiusKm, {
+    sourceMode: 'overpass',
+    signal,
+    bypassCache,
+  });
 }
 
 // ============================================================================
@@ -2081,159 +2596,14 @@ export async function fetchGlofasRiverDischarge(
 }
 
 // ============================================================================
-// 5. Importación local GeoJSON/KML (preservando anillos interiores en KML)
+// 5. Importación local FlatGeobuf (.fgb) / GeoJSON / KML
 // ============================================================================
 
-export async function parseUserHydroVectorFile(file: File): Promise<UserImportedHydroLayer> {
-  const lower = file.name.toLowerCase();
-  const text = await file.text();
-  let collection: GeoJSON.FeatureCollection;
-  let format: 'geojson' | 'kml' = 'geojson';
-
-  if (lower.endsWith('.kml')) {
-    format = 'kml';
-    const doc = new DOMParser().parseFromString(text, 'application/xml');
-    const placemarks = Array.from(doc.getElementsByTagName('Placemark'));
-    const features: GeoJSON.Feature[] = [];
-
-    const parseCoordsStr = (raw: string): [number, number][] =>
-      raw
-        .trim()
-        .split(/\s+/)
-        .map((pair) => {
-          const [lngStr, latStr] = pair.split(',');
-          const lng = Number(lngStr);
-          const lat = Number(latStr);
-          return Number.isFinite(lng) && Number.isFinite(lat) ? ([lng, lat] as [number, number]) : null;
-        })
-        .filter((p): p is [number, number] => p !== null);
-
-    for (const pm of placemarks) {
-      const name = pm.getElementsByTagName('name')[0]?.textContent?.trim() || 'Elemento KML';
-      const desc = pm.getElementsByTagName('description')[0]?.textContent?.trim() || '';
-
-      const polyEl = pm.getElementsByTagName('Polygon')[0];
-      if (polyEl) {
-        const outerStr =
-          polyEl.getElementsByTagName('outerBoundaryIs')[0]?.getElementsByTagName('coordinates')[0]
-            ?.textContent || '';
-        const outer = parseCoordsStr(outerStr);
-        if (outer.length >= 3) {
-          const rings: [number, number][][] = [outer];
-          const innerEls = Array.from(polyEl.getElementsByTagName('innerBoundaryIs'));
-          for (const innerEl of innerEls) {
-            const innerStr = innerEl.getElementsByTagName('coordinates')[0]?.textContent || '';
-            const inner = parseCoordsStr(innerStr);
-            if (inner.length >= 3) rings.push(inner);
-          }
-          features.push({
-            type: 'Feature',
-            properties: { name, description: desc },
-            geometry: { type: 'Polygon', coordinates: rings },
-          });
-          continue;
-        }
-      }
-
-      const lineEl = pm.getElementsByTagName('LineString')[0];
-      if (lineEl) {
-        const coords = parseCoordsStr(
-          lineEl.getElementsByTagName('coordinates')[0]?.textContent || ''
-        );
-        if (coords.length >= 2) {
-          features.push({
-            type: 'Feature',
-            properties: { name, description: desc },
-            geometry: { type: 'LineString', coordinates: coords },
-          });
-          continue;
-        }
-      }
-
-      const ptEl = pm.getElementsByTagName('Point')[0];
-      if (ptEl) {
-        const coords = parseCoordsStr(
-          ptEl.getElementsByTagName('coordinates')[0]?.textContent || ''
-        );
-        if (coords.length >= 1) {
-          features.push({
-            type: 'Feature',
-            properties: { name, description: desc },
-            geometry: { type: 'Point', coordinates: coords[0] },
-          });
-        }
-      }
-    }
-
-    if (features.length === 0) {
-      throw new Error('El archivo KML no contiene geometrías válidas (Point, LineString o Polygon).');
-    }
-    collection = { type: 'FeatureCollection', features };
-  } else {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new Error('El archivo no contiene JSON/GeoJSON válido.');
-    }
-    const obj = parsed as { type?: string; features?: GeoJSON.Feature[]; geometry?: GeoJSON.Geometry };
-    if (obj.type === 'FeatureCollection' && Array.isArray(obj.features)) {
-      collection = obj as GeoJSON.FeatureCollection;
-    } else if (obj.type === 'Feature' && obj.geometry) {
-      collection = { type: 'FeatureCollection', features: [obj as GeoJSON.Feature] };
-    } else if (
-      obj.type &&
-      ['Point', 'MultiPoint', 'LineString', 'MultiLineString', 'Polygon', 'MultiPolygon'].includes(
-        obj.type
-      )
-    ) {
-      collection = {
-        type: 'FeatureCollection',
-        features: [{ type: 'Feature', properties: { name: file.name }, geometry: obj as GeoJSON.Geometry }],
-      };
-    } else {
-      throw new Error('Formato GeoJSON no reconocido. Se esperaba FeatureCollection, Feature o Geometry.');
-    }
-  }
-
-  let west = Infinity;
-  let south = Infinity;
-  let east = -Infinity;
-  let north = -Infinity;
-
-  const visitCoords = (coords: unknown): void => {
-    if (!Array.isArray(coords)) return;
-    if (typeof coords[0] === 'number' && typeof coords[1] === 'number') {
-      const lng = coords[0];
-      const lat = coords[1];
-      if (Number.isFinite(lng) && Number.isFinite(lat)) {
-        if (lng < west) west = lng;
-        if (lng > east) east = lng;
-        if (lat < south) south = lat;
-        if (lat > north) north = lat;
-      }
-      return;
-    }
-    for (const item of coords) visitCoords(item);
-  };
-
-  for (const f of collection.features) {
-    if (f.geometry && 'coordinates' in f.geometry) {
-      visitCoords(f.geometry.coordinates);
-    }
-  }
-
-  if (!Number.isFinite(west) || !Number.isFinite(south) || !Number.isFinite(east) || !Number.isFinite(north)) {
-    throw new Error('No se encontraron coordenadas geográficas válidas dentro del archivo.');
-  }
-
-  return {
-    fileName: file.name,
-    format,
-    featureCount: collection.features.length,
-    geojson: collection,
-    bounds: { west, south, east, north },
-  };
+export async function parseUserHydroVectorFile(
+  file: File,
+  targetSource: HydroConcreteSourceId = 'user_vectors'
+): Promise<UserImportedHydroLayer> {
+  return parseHydroVectorFile(file, targetSource);
 }
 
 // ============================================================================
@@ -2244,8 +2614,13 @@ export function buildHydrologyGeoJson(
   coords: Coordinates,
   basinMatch: ConaguaBasinMatch | null,
   network: LocalHydroNetworkSummary | null,
-  discharge?: GlofasDischargeData | null
+  discharge?: GlofasDischargeData | null,
+  userVectorLayers?: UserHydroVectorLayersMap | null
 ): GeoJSON.FeatureCollection {
+  const exportedAt = new Date().toISOString();
+  const wwSource = network?.waterwaysSource;
+  const wbSource = network?.waterBodiesSource;
+
   const features: GeoJSON.Feature[] = [
     {
       type: 'Feature',
@@ -2253,6 +2628,26 @@ export function buildHydrologyGeoJson(
         layer: 'sitio_analisis',
         latitude: coords.lat,
         longitude: coords.lng,
+        fecha_exportacion: exportedAt,
+        fuente_seleccionada: network?.selectedSourceMode ?? 'auto',
+        estado_consulta_global: network?.queryStatus ?? 'sin_datos',
+        red_hidrografica_estado: network?.waterwaysStatus ?? 'sin_datos',
+        red_hidrografica_fuente: wwSource?.sourceLabel ?? 'No disponible',
+        red_hidrografica_escala: wwSource?.scaleOrResolution ?? 'N/D',
+        red_hidrografica_cobertura: wwSource?.coverage ?? 'N/D',
+        red_hidrografica_limitaciones: wwSource?.limitations ?? 'N/D',
+        red_hidrografica_fecha: network?.queriedAt ?? exportedAt,
+        cuerpos_agua_estado: network?.waterBodiesStatus ?? 'sin_datos',
+        cuerpos_agua_fuente: wbSource?.sourceLabel ?? 'No disponible',
+        cuerpos_agua_escala: wbSource?.scaleOrResolution ?? 'N/D',
+        cuerpos_agua_cobertura: wbSource?.coverage ?? 'N/D',
+        cuerpos_agua_limitaciones: wbSource?.limitations ?? 'N/D',
+        cuerpos_agua_fecha: network?.queriedAt ?? exportedAt,
+        radio_analisis_km: network?.radiusKm ?? null,
+        area_circulo_km2: network?.searchAreaKm2 ?? null,
+        longitud_recortada_km: network?.totalWaterwayLengthKm ?? null,
+        densidad_red_km_km2: network?.estimatedDrainageDensityKmPerKm2 ?? null,
+        cuerpos_agua_total: network?.waterBodyCount ?? null,
       },
       geometry: {
         type: 'Point',
@@ -2284,10 +2679,32 @@ export function buildHydrologyGeoJson(
         vol_disp_2023_hm3_ano: basinMatch.availability2023?.volDisp ?? null,
         area_km2: basinMatch.basin.areaKm2,
         fuente: basinMatch.datasetSource,
+        escala_o_tolerancia: `Cartografía generalizada ~${basinMatch.topologyAudit?.approxToleranceMeters ?? 610} m`,
       },
       geometry: {
         type: 'MultiPolygon',
         coordinates: basinMatch.basin.polys,
+      },
+    });
+  }
+
+  if (network?.hydroBasinsMatch) {
+    const hb = network.hydroBasinsMatch;
+    features.push({
+      type: 'Feature',
+      properties: {
+        layer: 'cuenca_fuente_alternativa',
+        id_cuenca: hb.basinId,
+        nombre: hb.name,
+        pfaf_id: hb.pfafId,
+        sub_area_km2: hb.subAreaKm2,
+        up_area_km2: hb.upAreaKm2,
+        main_bas: hb.mainBasId,
+        fuente: hb.sourceLabel,
+      },
+      geometry: {
+        type: 'MultiPolygon',
+        coordinates: hb.polygons,
       },
     });
   }
@@ -2333,19 +2750,29 @@ export function buildHydrologyGeoJson(
             ? { type: 'MultiLineString', coordinates: clippedCoords }
             : { type: 'LineString', coordinates: w.geometry.map(([lat, lng]) => [lng, lat]) };
 
+      const effectiveSourceId = w.sourceId ?? wwSource?.sourceId ?? 'overpass';
       features.push({
         type: 'Feature',
         properties: {
-          layer: 'red_hidrografica_osm_recortada',
+          layer:
+            effectiveSourceId === 'overpass'
+              ? 'red_hidrografica_osm_recortada'
+              : 'red_hidrografica_recortada',
           id: w.id,
           nombre: w.name,
           tipo: w.kindLabel,
           regimen: w.intermittent,
           longitud_en_circulo_km: w.lengthInsideCircleKm,
-          longitud_tramo_osm_km: w.totalOsmWayLengthKm,
+          longitud_tramo_total_km: w.totalOsmWayLengthKm,
           distancia_minima_km: w.distanceKm,
           rumbo: w.bearingCompass,
+          orden_strahler: w.strahlerOrder ?? null,
+          caudal_medio_m3s: w.avgDischargeM3s ?? null,
           fuente: w.source,
+          fuente_id: w.sourceId ?? wwSource?.sourceId ?? 'overpass',
+          escala_o_resolucion: wwSource?.scaleOrResolution ?? 'N/D',
+          limitaciones: wwSource?.limitations ?? 'N/D',
+          fecha_consulta: network.queriedAt,
         },
         geometry,
       });
@@ -2385,7 +2812,7 @@ export function buildHydrologyGeoJson(
       features.push({
         type: 'Feature',
         properties: {
-          layer: 'cuerpo_agua_osm',
+          layer: 'cuerpo_agua',
           id: wb.id,
           nombre: wb.name,
           tipo: wb.kindLabel,
@@ -2397,10 +2824,46 @@ export function buildHydrologyGeoJson(
           distancia_perimetro_km: wb.distanceToPerimeterKm,
           distancia_centro_km: wb.distanceToCenterKm,
           rumbo: wb.bearingCompass,
+          volumen_hm3: wb.volumeMcm ?? null,
+          profundidad_media_m: wb.avgDepthM ?? null,
           fuente: wb.source,
+          fuente_id: wb.sourceId ?? wbSource?.sourceId ?? 'overpass',
+          escala_o_resolucion: wbSource?.scaleOrResolution ?? 'N/D',
+          limitaciones: wbSource?.limitations ?? 'N/D',
+          fecha_consulta: network.queriedAt,
         },
         geometry,
       });
+    }
+  }
+
+  if (userVectorLayers) {
+    const categoryLayerNames: Record<UserHydroLayerCategory, { layer: string; label: string }> = {
+      basins: { layer: 'usuario_cuencas', label: 'Cuencas (usuario)' },
+      subbasins: { layer: 'usuario_subcuencas', label: 'Subcuencas (usuario)' },
+      waterways: { layer: 'usuario_red_hidrica', label: 'Red hídrica (usuario)' },
+      waterBodies: { layer: 'usuario_cuerpos_agua', label: 'Cuerpos de agua (usuario)' },
+    };
+
+    for (const [catKey, meta] of Object.entries(categoryLayerNames) as Array<
+      [UserHydroLayerCategory, { layer: string; label: string }]
+    >) {
+      const userLayer = userVectorLayers[catKey];
+      if (!userLayer) continue;
+      for (const feat of userLayer.geojson.features) {
+        if (!feat.geometry) continue;
+        features.push({
+          type: 'Feature',
+          properties: {
+            ...(feat.properties ?? {}),
+            layer: meta.layer,
+            categoria_usuario: meta.label,
+            archivo_origen: userLayer.fileName,
+            formato_origen: userLayer.format.toUpperCase(),
+          },
+          geometry: feat.geometry,
+        });
+      }
     }
   }
 
@@ -2426,9 +2889,10 @@ export function exportHydrologyGeoJson(
   localityName: string,
   basinMatch: ConaguaBasinMatch | null,
   network: LocalHydroNetworkSummary | null,
-  discharge?: GlofasDischargeData | null
+  discharge?: GlofasDischargeData | null,
+  userVectorLayers?: UserHydroVectorLayersMap | null
 ): void {
-  const fc = buildHydrologyGeoJson(coords, basinMatch, network, discharge);
+  const fc = buildHydrologyGeoJson(coords, basinMatch, network, discharge, userVectorLayers);
   const safeName = (localityName || 'sitio').toLowerCase().replace(/[^a-z0-9]+/g, '_');
   const blob = new Blob([JSON.stringify(fc, null, 2)], { type: 'application/geo+json;charset=utf-8' });
   triggerDownload(blob, `hidrologia_${safeName}.geojson`);
@@ -2439,15 +2903,21 @@ export function buildHydrologyCsvText(
   localityName: string,
   basinMatch: ConaguaBasinMatch | null,
   network: LocalHydroNetworkSummary | null,
-  discharge: GlofasDischargeData
+  discharge: GlofasDischargeData,
+  userVectorLayers?: UserHydroVectorLayersMap | null
 ): string {
   const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const rows: string[] = [];
+  const exportDate = new Date().toLocaleString('es-MX', {
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+  });
 
   rows.push(['Seccion', 'Parametro', 'Valor', 'Unidad_o_Fuente'].map(esc).join(','));
   rows.push(['Sitio', 'Localidad', localityName, 'GEOINTEGRAL'].map(esc).join(','));
   rows.push(['Sitio', 'Latitud', coords.lat.toFixed(6), 'WGS84'].map(esc).join(','));
   rows.push(['Sitio', 'Longitud', coords.lng.toFixed(6), 'WGS84'].map(esc).join(','));
+  rows.push(['Sitio', 'Fecha de exportacion', exportDate, 'Hora local navegador'].map(esc).join(','));
 
   if (basinMatch) {
     rows.push(['CONAGUA', 'Calidad de identificacion espacial', basinMatch.identificationQualityLabel, basinMatch.isApproximateAssignment ? `Dist. borde: ${basinMatch.distanceToBoundaryKm} km` : 'Contencion efectiva'].map(esc).join(','));
@@ -2461,47 +2931,94 @@ export function buildHydrologyCsvText(
     rows.push(['CONAGUA', 'Volumen Disponible DOF 28 dic 2023', basinMatch.availability2023?.volDisp ?? 'N/D', 'hm3/ano'].map(esc).join(','));
     rows.push(['CONAGUA', 'Volumen Disponible DOF 21 sep 2020 (historico)', basinMatch.availability2020?.volDisp ?? 'N/D', 'hm3/ano'].map(esc).join(','));
     rows.push(['CONAGUA', 'Superficie Oficial Cuenca', basinMatch.basin.areaKm2 ?? 'N/D', 'km2'].map(esc).join(','));
+    rows.push(['CONAGUA', 'Escala / Generalizacion', `Cartografia generalizada ~${basinMatch.topologyAudit?.approxToleranceMeters ?? 610} m`, 'Solo encuadre regional; no sustituye cartografia de detalle'].map(esc).join(','));
   } else {
     rows.push(['CONAGUA', 'Cobertura', 'Fuera de cobertura de las 757 cuencas oficiales CONAGUA (Mexico)', 'CONAGUA DOF 2020/2023'].map(esc).join(','));
   }
 
   if (network) {
-    rows.push(['Red Local OSM', 'Estado de consulta Overpass', network.queryStatus, network.endpointUsed].map(esc).join(','));
-    rows.push(['Red Local OSM', 'Radio de analisis', network.radiusKm, `km (area: ${network.searchAreaKm2} km2)`].map(esc).join(','));
+    const wwSrc = network.waterwaysSource;
+    const wbSrc = network.waterBodiesSource;
+    const wwStatus = network.waterwaysStatus ?? (network.waterwaysAvailable ? 'success_with_results' : 'failed');
+    const wbStatus = network.waterBodiesStatus ?? (network.waterBodiesAvailable ? 'success_with_results' : 'failed');
+
+    rows.push(['Red Hidrografica y Cuerpos', 'Fuente seleccionada en modulo', network.selectedSourceMode ?? 'overpass', `Fecha consulta: ${network.queriedAt}`].map(esc).join(','));
+    rows.push(['Red Hidrografica y Cuerpos', 'Estado global de consulta', network.queryStatus, network.endpointUsed].map(esc).join(','));
+    rows.push(['Red Hidrografica y Cuerpos', 'Radio y area de analisis', network.radiusKm, `km (area del circulo: ${network.searchAreaKm2} km2)`].map(esc).join(','));
+
+    // Procedencia y alcance explícitos por categoría (sin mezclar fuentes)
+    rows.push(['Categoria: Red Hidrografica', 'Estado y alcance', wwStatus, wwSrc?.detailMessage ?? ''].map(esc).join(','));
+    rows.push(['Categoria: Red Hidrografica', 'Fuente efectiva', wwSrc?.sourceLabel ?? 'No disponible', wwSrc?.dateOrVersion ?? 'N/D'].map(esc).join(','));
+    rows.push(['Categoria: Red Hidrografica', 'Cobertura y escala/resolucion', wwSrc?.scaleOrResolution ?? 'N/D', wwSrc?.coverage ?? 'N/D'].map(esc).join(','));
+    rows.push(['Categoria: Red Hidrografica', 'Limitaciones metodologicas', wwSrc?.limitations ?? 'N/D', 'Sin mezcla entre fuentes'].map(esc).join(','));
     rows.push([
-      'Red Local OSM',
-      'Segmentos cartograficos OSM / Corrientes identificadas',
+      'Categoria: Red Hidrografica',
+      'Segmentos cartograficos / Corrientes identificadas',
       network.waterwaysAvailable
         ? `${network.waterwaySegmentsCount} segmentos / ${network.identifiedWaterwaysCount} corrientes (${network.distinctNamedStreamsCount} con nombre + ${network.unnamedWaterwaySegmentsCount} sin nombre)`
-        : 'No disponible (error en subconsulta)',
-      '100% procesados sin recorte estadistico',
+        : `N/D (${wwStatus})`,
+      network.waterwaysAvailable
+        ? `Tabla/exportacion: ${network.exportedWaterwaysCount}; mapa: ${network.displayedWaterwaysCount}`
+        : 'Sin datos disponibles (no se reporta cero)',
     ].map(esc).join(','));
     rows.push([
-      'Red Local OSM',
+      'Categoria: Red Hidrografica',
       'Longitud recortada dentro del circulo',
-      network.totalWaterwayLengthKm ?? 'No disponible (error)',
+      network.totalWaterwayLengthKm !== null ? network.totalWaterwayLengthKm : `N/D (${wwStatus})`,
       'km (interseccion exacta)',
     ].map(esc).join(','));
     rows.push([
-      'Red Local OSM',
+      'Categoria: Red Hidrografica',
       'Longitud total sin recortar (referencia)',
-      network.totalUnclippedWayLengthKm ?? 'No disponible (error)',
+      network.totalUnclippedWayLengthKm !== null ? network.totalUnclippedWayLengthKm : `N/D (${wwStatus})`,
       'km',
     ].map(esc).join(','));
     rows.push([
-      'Red Local OSM',
-      'Densidad de red cartografiada en OSM',
-      network.estimatedDrainageDensityKmPerKm2 ?? 'No disponible (error)',
-      'km/km2 (no exhaustiva vs SIATL/MDE)',
+      'Categoria: Red Hidrografica',
+      'Densidad de red cartografiada',
+      network.estimatedDrainageDensityKmPerKm2 !== null
+        ? network.estimatedDrainageDensityKmPerKm2
+        : `N/D (${wwStatus})`,
+      `km/km2 (${wwSrc?.sourceLabel ?? 'N/D'})`,
     ].map(esc).join(','));
+
+    rows.push(['Categoria: Cuerpos de Agua', 'Estado y alcance', wbStatus, wbSrc?.detailMessage ?? ''].map(esc).join(','));
+    rows.push(['Categoria: Cuerpos de Agua', 'Fuente efectiva', wbSrc?.sourceLabel ?? 'No disponible', wbSrc?.dateOrVersion ?? 'N/D'].map(esc).join(','));
+    rows.push(['Categoria: Cuerpos de Agua', 'Cobertura y escala/resolucion', wbSrc?.scaleOrResolution ?? 'N/D', wbSrc?.coverage ?? 'N/D'].map(esc).join(','));
+    rows.push(['Categoria: Cuerpos de Agua', 'Limitaciones metodologicas', wbSrc?.limitations ?? 'N/D', 'Sin mezcla entre fuentes'].map(esc).join(','));
     rows.push([
-      'Red Local OSM',
+      'Categoria: Cuerpos de Agua',
       'Cuerpos de agua (recuperados / mostrados en mapa / exportados)',
       network.waterBodiesAvailable
         ? `${network.retrievedWaterBodiesCount} / ${network.displayedWaterBodiesCount} / ${network.exportedWaterBodiesCount}`
-        : 'No disponible (error en subconsulta)',
-      'elementos OSM',
+        : `N/D (${wbStatus})`,
+      wbSrc?.sourceLabel ?? 'Sin datos disponibles',
     ].map(esc).join(','));
+
+    if (network.hydroBasinsMatch) {
+      const hb = network.hydroBasinsMatch;
+      rows.push(['Categoria: Cuencas Alternativas', 'Cuenca identificada', `${hb.name} (ID: ${hb.basinId})`, hb.sourceLabel].map(esc).join(','));
+      rows.push(['Categoria: Cuencas Alternativas', 'PFAF_ID / SUB_AREA / UP_AREA', `${hb.pfafId ?? 'N/D'} / ${hb.subAreaKm2 ?? 'N/D'} km2 / ${hb.upAreaKm2 ?? 'N/D'} km2`, hb.sourceLabel].map(esc).join(','));
+    }
+  } else if (userVectorLayers && Object.values(userVectorLayers).some(Boolean)) {
+    const catLabels: Array<[UserHydroLayerCategory, string]> = [
+      ['basins', 'Cuencas (usuario)'],
+      ['subbasins', 'Subcuencas (usuario)'],
+      ['waterways', 'Red hidrica (usuario)'],
+      ['waterBodies', 'Cuerpos de agua (usuario)'],
+    ];
+    for (const [key, label] of catLabels) {
+      const layer = userVectorLayers[key];
+      if (!layer) continue;
+      rows.push([
+        'Capas Vectoriales del Usuario',
+        label,
+        `${layer.fileName} (${layer.featureCount} elementos)`,
+        `${layer.format.toUpperCase()} WGS84`,
+      ].map(esc).join(','));
+    }
+  } else {
+    rows.push(['Capas Vectoriales del Usuario', 'Estado', 'Sin archivos vectoriales cargados por el usuario', 'GeoJSON / KML / FGB'].map(esc).join(','));
   }
 
   if (discharge.status === 'success') {
@@ -2514,7 +3031,7 @@ export function buildHydrologyCsvText(
 
   if (network && network.waterways.length > 0) {
     rows.push('');
-    rows.push(['Red Hidrografica Local (OSM)', 'Tipo', 'Regimen', 'Long_En_Circulo_km', 'Long_Tramo_OSM_km', 'Dist_Min_Segmento_km', 'Rumbo'].map(esc).join(','));
+    rows.push(['Red Hidrografica Recortada', 'Tipo', 'Regimen', 'Long_En_Circulo_km', 'Long_Tramo_Total_km', 'Dist_Min_Segmento_km', 'Rumbo', 'Fuente'].map(esc).join(','));
     for (const w of network.waterways) {
       rows.push([
         w.name,
@@ -2524,13 +3041,14 @@ export function buildHydrologyCsvText(
         w.totalOsmWayLengthKm,
         w.distanceKm,
         w.bearingCompass,
+        w.source,
       ].map(esc).join(','));
     }
   }
 
   if (network && network.waterBodies.length > 0) {
     rows.push('');
-    rows.push(['Cuerpos de Agua y Presas (OSM)', 'Tipo', 'Geometria', 'Area_Neta_ha', 'Islas_Restadas_ha', 'Dist_Perimetro_km', 'Dist_Centro_km', 'Rumbo'].map(esc).join(','));
+    rows.push(['Cuerpos de Agua y Presas', 'Tipo', 'Geometria', 'Area_Neta_ha', 'Islas_Restadas_ha', 'Dist_Perimetro_km', 'Dist_Centro_km', 'Rumbo', 'Fuente'].map(esc).join(','));
     for (const wb of network.waterBodies) {
       rows.push([
         wb.name,
@@ -2541,6 +3059,7 @@ export function buildHydrologyCsvText(
         wb.distanceToPerimeterKm,
         wb.distanceToCenterKm,
         wb.bearingCompass,
+        wb.source,
       ].map(esc).join(','));
     }
   }
@@ -2553,11 +3072,19 @@ export function exportHydrologyCsv(
   localityName: string,
   basinMatch: ConaguaBasinMatch | null,
   network: LocalHydroNetworkSummary | null,
-  discharge: GlofasDischargeData
+  discharge: GlofasDischargeData,
+  userVectorLayers?: UserHydroVectorLayersMap | null
 ): void {
   const safeName = (localityName || 'sitio').toLowerCase().replace(/[^a-z0-9]+/g, '_');
   const bom = '\uFEFF';
-  const csvText = buildHydrologyCsvText(coords, localityName, basinMatch, network, discharge);
+  const csvText = buildHydrologyCsvText(
+    coords,
+    localityName,
+    basinMatch,
+    network,
+    discharge,
+    userVectorLayers
+  );
   const blob = new Blob([bom + csvText], { type: 'text/csv;charset=utf-8' });
   triggerDownload(blob, `hidrologia_${safeName}.csv`);
 }

@@ -12,6 +12,11 @@ import {
 import { calculateBearing, calculateDistanceKm, getCompassDirection, getQuadrantBearing } from './geo';
 import { classifyEnriquetaGarcia } from './enriquetaGarcia';
 import {
+  classifyKoppenGeiger,
+  computeAllEt0Methods,
+  computeOmbrothermicAnalysis,
+} from './bioclimate/bioclimateAnalysis';
+import {
   INTERNAL_STATION_CATALOG_NOTICE,
   MEXICAN_CLIMATE_STATIONS,
   MexicanClimateStation,
@@ -68,14 +73,95 @@ interface RawClimateNormalResult {
   annualMax: number;
   annualMin: number;
   annualPrecip: number;
+  annualEt0FaoMm: number | null;
   avgHumidity: number | null;
   sourceMetadata: ClimateSourceMetadata;
 }
 
-const CLIMATE_CACHE_PREFIX = 'v3_wmo9120_climate_';
+const CLIMATE_CACHE_PREFIX = 'v4_wmo9120_bioclimate_';
 const OPEN_METEO_CLIMATE_MODEL = 'era5_seamless';
 const memoryClimateCache = new Map<string, RawClimateNormalResult>();
 let openMeteoCooldownUntil = 0;
+
+function daysInCalendarMonth(year: number, monthIdx: number): number {
+  return new Date(Date.UTC(year, monthIdx + 1, 0)).getUTCDate();
+}
+
+/**
+ * Calcula los acumulados mensuales de cada año para `et0_fao_evapotranspiration` diaria
+ * y posteriormente obtiene las normales mensuales multianuales (sin inventar valores faltantes).
+ */
+export function aggregateMonthlyEt0FromDailySeries(
+  times: string[],
+  et0Daily: Array<number | null | undefined>,
+  minValidYearsPerMonth = 25
+): {
+  monthlyNormalsMm: Array<number | null>;
+  validYearsPerMonth: number[];
+  annualNormalMm: number | null;
+} {
+  // Mapa por mes calendario (0..11) -> mapa año -> { sum, count, expectedDays }
+  const perMonthYear: Array<Map<number, { sum: number; count: number; expectedDays: number }>> =
+    Array.from({ length: 12 }, () => new Map());
+
+  const len = Math.min(times.length, et0Daily.length);
+  for (let i = 0; i < len; i++) {
+    const dateStr = times[i];
+    if (!dateStr || dateStr.length < 7) continue;
+    const year = parseInt(dateStr.slice(0, 4), 10);
+    const monthIdx = parseInt(dateStr.slice(5, 7), 10) - 1;
+    if (!Number.isFinite(year) || monthIdx < 0 || monthIdx > 11) continue;
+
+    const val = et0Daily[i];
+    if (typeof val !== 'number' || !Number.isFinite(val) || val < 0 || val > 40) continue;
+
+    const monthMap = perMonthYear[monthIdx];
+    let bucket = monthMap.get(year);
+    if (!bucket) {
+      bucket = { sum: 0, count: 0, expectedDays: daysInCalendarMonth(year, monthIdx) };
+      monthMap.set(year, bucket);
+    }
+    bucket.sum += val;
+    bucket.count += 1;
+  }
+
+  const monthlyNormalsMm: Array<number | null> = [];
+  const validYearsPerMonth: number[] = [];
+
+  for (let m = 0; m < 12; m++) {
+    const annualSumsForMonth: number[] = [];
+    for (const [, bucket] of perMonthYear[m]) {
+      // Exigir que el mes esté prácticamente completo (máximo 2 días faltantes)
+      if (bucket.count >= bucket.expectedDays - 2) {
+        const monthlyTotal =
+          bucket.count === bucket.expectedDays
+            ? bucket.sum
+            : (bucket.sum / bucket.count) * bucket.expectedDays;
+        annualSumsForMonth.push(monthlyTotal);
+      }
+    }
+
+    validYearsPerMonth.push(annualSumsForMonth.length);
+    if (annualSumsForMonth.length >= minValidYearsPerMonth) {
+      const meanMonthlyTotal =
+        annualSumsForMonth.reduce((acc, v) => acc + v, 0) / annualSumsForMonth.length;
+      monthlyNormalsMm.push(round1(meanMonthlyTotal));
+    } else {
+      monthlyNormalsMm.push(null);
+    }
+  }
+
+  const allValid = monthlyNormalsMm.every((v): v is number => v !== null);
+  const annualNormalMm = allValid
+    ? round1((monthlyNormalsMm as number[]).reduce((acc, v) => acc + v, 0))
+    : null;
+
+  return {
+    monthlyNormalsMm,
+    validYearsPerMonth,
+    annualNormalMm,
+  };
+}
 
 function getCacheKey(lat: number, lng: number): string {
   // Celdas de ~0.02° (~2.2 km) para evitar consultas duplicadas conservando resolución local
@@ -177,7 +263,7 @@ async function fetchOpenMeteoWmoNormal(
       `?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}` +
       `&start_date=1991-01-01&end_date=2020-12-31` +
       `&models=${OPEN_METEO_CLIMATE_MODEL}` +
-      `&daily=temperature_2m_mean,temperature_2m_max,temperature_2m_min,precipitation_sum,relative_humidity_2m_mean` +
+      `&daily=temperature_2m_mean,temperature_2m_max,temperature_2m_min,precipitation_sum,relative_humidity_2m_mean,et0_fao_evapotranspiration` +
       `&timezone=auto`;
 
     const res = await fetch(url, { signal: controller.signal });
@@ -203,6 +289,8 @@ async function fetchOpenMeteoWmoNormal(
     const mins: Array<number | null> = data.daily.temperature_2m_min ?? [];
     const precips: Array<number | null> = data.daily.precipitation_sum ?? [];
     const humidities: Array<number | null> = data.daily.relative_humidity_2m_mean ?? [];
+    const et0Daily: Array<number | null> = data.daily.et0_fao_evapotranspiration ?? [];
+    const et0Agg = aggregateMonthlyEt0FromDailySeries(times, et0Daily, 25);
 
     const acc = Array.from({ length: 12 }, () => ({
       tCount: 0,
@@ -304,6 +392,8 @@ async function fetchOpenMeteoWmoNormal(
         validYearsTemp: m.validYearsTemp.size,
         validYearsPrecip: m.validYearsPrecip.size,
         validYearsHumidity: m.validYearsHumidity.size,
+        et0FaoMm: et0Agg.monthlyNormalsMm[idx],
+        validYearsEt0: et0Agg.validYearsPerMonth[idx],
         isTempRangeEstimated: false,
       };
     });
@@ -317,6 +407,8 @@ async function fetchOpenMeteoWmoNormal(
     const tempYearsArr = acc.map((m) => m.validYearsTemp.size);
     const precipYearsArr = acc.map((m) => m.validYearsPrecip.size);
     const humYearsArr = acc.map((m) => m.validYearsHumidity.size);
+    const et0YearsArr = et0Agg.validYearsPerMonth;
+    const et0FaoAvailable = et0Agg.annualNormalMm !== null;
     const minYears = Math.min(...tempYearsArr, ...precipYearsArr);
 
     const result: RawClimateNormalResult = {
@@ -325,11 +417,12 @@ async function fetchOpenMeteoWmoNormal(
       annualMax: round1(weightedMaxSum / TOTAL_YEAR_DAYS),
       annualMin: round1(weightedMinSum / TOTAL_YEAR_DAYS),
       annualPrecip: round1(unroundedAnnualPrecip),
+      annualEt0FaoMm: et0Agg.annualNormalMm,
       avgHumidity,
       sourceMetadata: {
         providerName: 'Open-Meteo Historical Archive (ECMWF ERA5-Seamless)',
         modelId: OPEN_METEO_CLIMATE_MODEL,
-        dataset: 'Modelo explícito era5_seamless (ERA5-Land ~9 km en tierra / ERA5 ~25 km en costa) + ajuste DEM Copernicus 90 m',
+        dataset: 'Modelo explícito era5_seamless (ERA5-Land ~9 km en tierra / ERA5 ~25 km en costa) + ajuste DEM Copernicus 90 m · incluye et0_fao_evapotranspiration',
         period: 'Normal OMM 1991–2020 (30 años)',
         yearsCount: minYears,
         validYearsByVariable: {
@@ -339,11 +432,15 @@ async function fetchOpenMeteoWmoNormal(
             avgHumidity !== null
               ? { min: Math.min(...humYearsArr), max: Math.max(...humYearsArr) }
               : null,
+          et0: et0FaoAvailable
+            ? { min: Math.min(...et0YearsArr), max: Math.max(...et0YearsArr) }
+            : null,
         },
         spatialResolution: '~9 km (0.1° ERA5-Land) / ~25 km (ERA5 en celdas costeras)',
         gridElevationMeters,
         tempRangeMethod: 'direct_daily_mean',
         humidityAvailable: avgHumidity !== null,
+        et0FaoAvailable,
         isFallback: false,
       },
     };
@@ -470,6 +567,8 @@ async function fetchNasaPowerWmoNormal(
         validYearsTemp: tCount,
         validYearsPrecip: pCount,
         validYearsHumidity: rhCount,
+        et0FaoMm: null,
+        validYearsEt0: 0,
         isTempRangeEstimated: true,
       });
     }
@@ -491,11 +590,12 @@ async function fetchNasaPowerWmoNormal(
       annualMax: round1(weightedMaxSum / TOTAL_YEAR_DAYS),
       annualMin: round1(weightedMinSum / TOTAL_YEAR_DAYS),
       annualPrecip: round1(unroundedAnnualPrecip),
+      annualEt0FaoMm: null,
       avgHumidity,
       sourceMetadata: {
         providerName: 'NASA POWER / MERRA-2 (Respaldo Mensual)',
         modelId: 'merra2_power_monthly',
-        dataset: 'NASA POWER MERRA-2 (serie mensual 1991–2020; Tmáx/Tmín estimadas por T2M ± T2M_RANGE/2)',
+        dataset: 'NASA POWER MERRA-2 (serie mensual 1991–2020; Tmáx/Tmín estimadas por T2M ± T2M_RANGE/2; sin ET₀ FAO-56 directo)',
         period: 'Normal OMM 1991–2020 (30 años)',
         yearsCount: minValidYears,
         validYearsByVariable: {
@@ -505,11 +605,13 @@ async function fetchNasaPowerWmoNormal(
             avgHumidity !== null
               ? { min: Math.min(...humYearsArr), max: Math.max(...humYearsArr) }
               : null,
+          et0: null,
         },
         spatialResolution: '~55 km (0.5° × 0.625°)',
         gridElevationMeters,
         tempRangeMethod: 'diurnal_range_derived',
         humidityAvailable: avgHumidity !== null,
+        et0FaoAvailable: false,
         isFallback: true,
       },
     };
@@ -842,11 +944,15 @@ export async function getClimateData(
       annualMax,
       annualMin,
       annualPrecip,
+      annualEt0FaoMm,
       avgHumidity,
       sourceMetadata,
     } = climateResult;
 
-    // 4. Clasificación según Enriqueta García (UNAM / CONABIO / INEGI)
+    // 4. Clasificaciones climáticas independientes:
+    //    (a) Sistema Internacional Köppen-Geiger (Peel et al., 2007)
+    //    (b) Sistema Köppen modificado por Enriqueta García (UNAM / CONABIO / INEGI, México)
+    const koppenGeiger = classifyKoppenGeiger(monthly, lat);
     const garcia = classifyEnriquetaGarcia(
       annualMean,
       annualPrecip,
@@ -857,6 +963,10 @@ export async function getClimateData(
       localityName || '',
       sourceMetadata
     );
+
+    // 4b. Análisis ombrotérmico (P = 2T) y series de evapotranspiración (FAO-56, Thornthwaite, Hargreaves-Samani)
+    const ombrothermic = computeOmbrothermicAnalysis(monthly);
+    const et0Methods = computeAllEt0Methods(monthly, lat, sourceMetadata);
 
     // 5. Verificar pertenencia al territorio mexicano y buscar estación cercana del catálogo interno
     const isMexicoTerritory = isPointInMexicoTerritory(lat, lng, country);
@@ -885,11 +995,15 @@ export async function getClimateData(
       annualMaxTemp: annualMax,
       annualMinTemp: annualMin,
       annualPrecipitation: annualPrecip,
+      annualEt0FaoMm,
       avgHumidity,
       climateType,
       description,
       monthly,
+      koppenGeiger,
       garcia,
+      ombrothermic,
+      et0Methods,
       doubleVerification,
       sourceMetadata,
       isMexicoTerritory,

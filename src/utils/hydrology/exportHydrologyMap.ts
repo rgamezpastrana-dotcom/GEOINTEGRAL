@@ -4,6 +4,8 @@ import type {
   GlofasDischargeData,
   HydroOverlayConfig,
   LocalHydroNetworkSummary,
+  UserHydroLayerCategory,
+  UserHydroVectorLayersMap,
   UserImportedHydroLayer,
 } from '../../types/hydrology';
 import { getBasemapDefinition } from '../../config/basemaps';
@@ -21,6 +23,8 @@ export interface RenderHydrologyMapOptions {
   discharge: GlofasDischargeData;
   overlayConfig: HydroOverlayConfig;
   importedLayer: UserImportedHydroLayer | null;
+  userVectorLayers?: UserHydroVectorLayersMap;
+  userVectorLayerVisibility?: Record<UserHydroLayerCategory, boolean>;
   width?: number;
   height?: number;
 }
@@ -178,6 +182,8 @@ export async function renderHydrologyMapCanvas(
     discharge,
     overlayConfig,
     importedLayer,
+    userVectorLayers,
+    userVectorLayerVisibility,
   } = options;
 
   const width = options.width ?? 2400;
@@ -210,7 +216,7 @@ export async function renderHydrologyMapCanvas(
 
   const wmsCorsNotice =
     overlayConfig.activeWmsLayers.length > 0
-      ? 'Aviso CORS: Las capas WMS externas (CONAFOR IDEFOR / INEGI SIATL) bloquean lectura de píxeles en Canvas; esta lámina sustituye dichas capas por los vectores autorizados locales (Cuenca oficial CONAGUA DOF 2020/2023 + red y cuerpos de agua OSM).'
+      ? 'Aviso CORS: Las capas WMS externas (CONAFOR IDEFOR / INEGI SIATL) bloquean lectura de píxeles en Canvas; esta lámina integra los vectores locales (Cuenca oficial CONAGUA DOF 2020/2023, celda GloFAS y capas vectoriales del usuario).'
       : null;
 
   // Calcular encuadre óptimo: usar el viewport actual centrado en el punto o ajustado al radio de estudio
@@ -441,42 +447,49 @@ export async function renderHydrologyMapCanvas(
     }
   }
 
-  // 7. Capa vectorial importada por el usuario (GeoJSON / KML)
-  if (importedLayer) {
-    ctx.save();
-    ctx.strokeStyle = '#7c3aed';
-    ctx.fillStyle = 'rgba(139, 92, 246, 0.16)';
-    ctx.lineWidth = 3.2;
-
-    const drawGeometry = (geom: GeoJSON.Geometry | null) => {
-      if (!geom) return;
-      if (geom.type === 'Point') {
-        const [px, py] = projectLatLng(geom.coordinates[1], geom.coordinates[0]);
+  // 7. Capas vectoriales subidas por el usuario (Cuencas, Subcuencas, Red hídrica y Cuerpos de agua)
+  const drawGeoJsonGeometry = (geom: GeoJSON.Geometry | null) => {
+    if (!geom) return;
+    if (geom.type === 'Point') {
+      const [px, py] = projectLatLng(geom.coordinates[1], geom.coordinates[0]);
+      ctx.beginPath();
+      ctx.arc(px, py, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (geom.type === 'LineString') {
+      ctx.beginPath();
+      geom.coordinates.forEach(([lng, lat], i) => {
+        const [px, py] = projectLatLng(lat, lng);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+    } else if (geom.type === 'MultiLineString') {
+      for (const line of geom.coordinates) {
         ctx.beginPath();
-        ctx.arc(px, py, 8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      } else if (geom.type === 'LineString') {
-        ctx.beginPath();
-        geom.coordinates.forEach(([lng, lat], i) => {
+        line.forEach(([lng, lat], i) => {
           const [px, py] = projectLatLng(lat, lng);
           if (i === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         });
         ctx.stroke();
-      } else if (geom.type === 'MultiLineString') {
-        for (const line of geom.coordinates) {
-          ctx.beginPath();
-          line.forEach(([lng, lat], i) => {
-            const [px, py] = projectLatLng(lat, lng);
-            if (i === 0) ctx.moveTo(px, py);
-            else ctx.lineTo(px, py);
-          });
-          ctx.stroke();
-        }
-      } else if (geom.type === 'Polygon') {
+      }
+    } else if (geom.type === 'Polygon') {
+      ctx.beginPath();
+      for (const ring of geom.coordinates) {
+        ring.forEach(([lng, lat], i) => {
+          const [px, py] = projectLatLng(lat, lng);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.closePath();
+      }
+      ctx.fill('evenodd');
+      ctx.stroke();
+    } else if (geom.type === 'MultiPolygon') {
+      for (const poly of geom.coordinates) {
         ctx.beginPath();
-        for (const ring of geom.coordinates) {
+        for (const ring of poly) {
           ring.forEach(([lng, lat], i) => {
             const [px, py] = projectLatLng(lat, lng);
             if (i === 0) ctx.moveTo(px, py);
@@ -486,25 +499,104 @@ export async function renderHydrologyMapCanvas(
         }
         ctx.fill('evenodd');
         ctx.stroke();
-      } else if (geom.type === 'MultiPolygon') {
-        for (const poly of geom.coordinates) {
-          ctx.beginPath();
-          for (const ring of poly) {
-            ring.forEach(([lng, lat], i) => {
-              const [px, py] = projectLatLng(lat, lng);
-              if (i === 0) ctx.moveTo(px, py);
-              else ctx.lineTo(px, py);
-            });
-            ctx.closePath();
-          }
-          ctx.fill('evenodd');
-          ctx.stroke();
-        }
       }
-    };
+    }
+  };
 
+  const categorizedUserStyles: Array<{
+    key: UserHydroLayerCategory;
+    label: string;
+    stroke: string;
+    fill: string;
+    lineWidth: number;
+    dash?: number[];
+    legendKind: 'box' | 'line';
+  }> = [
+    {
+      key: 'basins',
+      label: 'Cuencas (usuario)',
+      stroke: '#4338ca',
+      fill: 'rgba(99, 102, 241, 0.12)',
+      lineWidth: 3.4,
+      dash: [12, 6],
+      legendKind: 'box',
+    },
+    {
+      key: 'subbasins',
+      label: 'Subcuencas (usuario)',
+      stroke: '#7c3aed',
+      fill: 'rgba(139, 92, 246, 0.14)',
+      lineWidth: 2.8,
+      dash: [8, 5],
+      legendKind: 'box',
+    },
+    {
+      key: 'waterBodies',
+      label: 'Cuerpos de agua (usuario)',
+      stroke: '#0e7490',
+      fill: 'rgba(6, 182, 212, 0.34)',
+      lineWidth: 2.8,
+      legendKind: 'box',
+    },
+    {
+      key: 'waterways',
+      label: 'Red hídrica (usuario)',
+      stroke: '#1d4ed8',
+      fill: 'rgba(59, 130, 246, 0.2)',
+      lineWidth: 3.2,
+      legendKind: 'line',
+    },
+  ];
+
+  const hasCategorizedUserLayers =
+    userVectorLayers && Object.values(userVectorLayers).some((l) => Boolean(l));
+
+  if (hasCategorizedUserLayers && userVectorLayers) {
+    for (const styleCfg of categorizedUserStyles) {
+      const layer = userVectorLayers[styleCfg.key];
+      if (!layer) continue;
+      if (userVectorLayerVisibility && userVectorLayerVisibility[styleCfg.key] === false) continue;
+
+      ctx.save();
+      ctx.strokeStyle = styleCfg.stroke;
+      ctx.fillStyle = styleCfg.fill;
+      ctx.lineWidth = styleCfg.lineWidth;
+      if (styleCfg.dash) ctx.setLineDash(styleCfg.dash);
+      for (const feat of layer.geojson.features) {
+        drawGeoJsonGeometry(feat.geometry);
+      }
+      ctx.restore();
+    }
+  } else if (importedLayer) {
+    ctx.save();
+    ctx.strokeStyle = '#7c3aed';
+    ctx.fillStyle = 'rgba(139, 92, 246, 0.16)';
+    ctx.lineWidth = 3.2;
     for (const feat of importedLayer.geojson.features) {
-      drawGeometry(feat.geometry);
+      drawGeoJsonGeometry(feat.geometry);
+    }
+    ctx.restore();
+  }
+
+  // 7b. Cuenca alternativa (HydroBASINS / capa de cuencas procesada)
+  if (network?.hydroBasinsMatch) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(79, 70, 229, 0.12)';
+    ctx.strokeStyle = '#4f46e5';
+    ctx.lineWidth = 3.5;
+    ctx.setLineDash([12, 6]);
+    for (const poly of network.hydroBasinsMatch.polygons) {
+      ctx.beginPath();
+      for (const ring of poly) {
+        ring.forEach(([lng, lat], idx) => {
+          const [px, py] = projectLatLng(lat, lng);
+          if (idx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.closePath();
+      }
+      ctx.fill('evenodd');
+      ctx.stroke();
     }
     ctx.restore();
   }
@@ -558,9 +650,41 @@ export async function renderHydrologyMapCanvas(
     (156543.03392 * Math.cos((centerLat * Math.PI) / 180)) / Math.pow(2, tileZoom);
   drawScaleBar(ctx, mapX + 34, mapY + mapH - 36, metersPerPixel);
 
-  // Leyenda cartográfica hidrológica
-  const legW = 430;
-  const legH = 228;
+  const wwLabel = network?.waterwaysSource?.sourceLabel ?? null;
+  const wbLabel = network?.waterBodiesSource?.sourceLabel ?? null;
+
+  const legendItems: Array<{ color: string; stroke: string; kind: 'box' | 'line' | 'circle'; label: string }> = [
+    { color: 'rgba(14,165,233,0.2)', stroke: '#0369a1', kind: 'box', label: 'Cuenca CONAGUA (Con disponibilidad)' },
+    { color: 'rgba(244,63,94,0.2)', stroke: '#be123c', kind: 'box', label: 'Cuenca CONAGUA (Sin disponibilidad)' },
+  ];
+
+  if (network) {
+    legendItems.push(
+      { color: '#1d4ed8', stroke: '#1d4ed8', kind: 'line', label: `Red hidrográfica (${(wwLabel ?? 'Sin datos').slice(0, 26)})` },
+      { color: 'rgba(6,182,212,0.45)', stroke: '#0e7490', kind: 'box', label: `Cuerpos de agua (${(wbLabel ?? 'Sin datos').slice(0, 26)})` }
+    );
+  } else if (hasCategorizedUserLayers && userVectorLayers) {
+    for (const styleCfg of categorizedUserStyles) {
+      const layer = userVectorLayers[styleCfg.key];
+      if (!layer) continue;
+      if (userVectorLayerVisibility && userVectorLayerVisibility[styleCfg.key] === false) continue;
+      legendItems.push({
+        color: styleCfg.fill,
+        stroke: styleCfg.stroke,
+        kind: styleCfg.legendKind,
+        label: `${styleCfg.label}: ${layer.fileName}`.slice(0, 42),
+      });
+    }
+  }
+
+  legendItems.push(
+    { color: 'rgba(245,158,11,0.18)', stroke: '#d97706', kind: 'box', label: 'Celda efectiva GloFAS v4 (~5 km)' },
+    { color: '#059669', stroke: '#ffffff', kind: 'circle', label: 'Sitio de estudio (WGS84)' }
+  );
+
+  // Leyenda cartográfica hidrológica (altura dinámica según capas activas)
+  const legW = 470;
+  const legH = 52 + legendItems.length * 27;
   const legX = mapX + mapW - legW - 24;
   const legY = mapY + mapH - legH - 24;
   ctx.save();
@@ -574,16 +698,7 @@ export async function renderHydrologyMapCanvas(
   ctx.font = 'bold 19px sans-serif';
   ctx.fillText('SIMBOLOGÍA HIDROLÓGICA', legX + 18, legY + 30);
 
-  const legendItems: Array<{ color: string; stroke: string; kind: 'box' | 'line' | 'circle'; label: string }> = [
-    { color: 'rgba(14,165,233,0.2)', stroke: '#0369a1', kind: 'box', label: 'Cuenca CONAGUA (Con disponibilidad)' },
-    { color: 'rgba(244,63,94,0.2)', stroke: '#be123c', kind: 'box', label: 'Cuenca CONAGUA (Sin disponibilidad)' },
-    { color: '#1d4ed8', stroke: '#1d4ed8', kind: 'line', label: 'Red hidrográfica OSM (recortada al radio)' },
-    { color: 'rgba(6,182,212,0.45)', stroke: '#0e7490', kind: 'box', label: 'Cuerpos de agua / Presas (islas excluidas)' },
-    { color: 'rgba(245,158,11,0.18)', stroke: '#d97706', kind: 'box', label: 'Celda efectiva GloFAS v4 (~5 km)' },
-    { color: '#059669', stroke: '#ffffff', kind: 'circle', label: 'Sitio de estudio (WGS84)' },
-  ];
-
-  ctx.font = '16px sans-serif';
+  ctx.font = '15.5px sans-serif';
   legendItems.forEach((it, idx) => {
     const iy = legY + 60 + idx * 27;
     if (it.kind === 'box') {
@@ -641,22 +756,23 @@ export async function renderHydrologyMapCanvas(
     : localityName;
   ctx.fillText(`ANÁLISIS TERRITORIAL — MAPA HIDROLÓGICO: ${basinHeader}`.slice(0, 118), mapX, 46);
 
+  const loadedUserCount = userVectorLayers
+    ? Object.values(userVectorLayers).filter(Boolean).length
+    : 0;
   ctx.fillStyle = '#475569';
   ctx.font = '17px sans-serif';
-  ctx.fillText(
-    `Sitio: ${localityName} (${coordinates.lat.toFixed(5)}°, ${coordinates.lng.toFixed(5)}° WGS84)  |  Radio red OSM: ${network?.radiusKm ?? '—'} km  |  Mapa base: ${effectiveDef.label}`,
-    mapX,
-    76
-  );
+  const subtitleLine = network
+    ? `Sitio: ${localityName} (${coordinates.lat.toFixed(5)}°, ${coordinates.lng.toFixed(5)}° WGS84)  |  Radio: ${network.radiusKm} km  |  Estado: ${network.queryStatus}  |  Base: ${effectiveDef.label}`
+    : `Sitio: ${localityName} (${coordinates.lat.toFixed(5)}°, ${coordinates.lng.toFixed(5)}° WGS84)  |  Capas vectoriales del usuario: ${loadedUserCount}  |  Base: ${effectiveDef.label}`;
+  ctx.fillText(subtitleLine.slice(0, 145), mapX, 76);
 
   // Pie de fuentes y metadatos
   ctx.fillStyle = '#475569';
-  ctx.font = '15px sans-serif';
-  ctx.fillText(
-    `Fuentes: CONAGUA DOF 21/09/2020 y DOF 28/12/2023 (vía IDEFOR/DOF) • Red y cuerpos de agua: OpenStreetMap Overpass API • Caudal modelado: Copernicus GloFAS v4 • Base: ${effectiveDef.attributionText}`,
-    mapX,
-    height - 52
-  );
+  ctx.font = '14.5px sans-serif';
+  const footerSources = network
+    ? `Fuentes: CONAGUA DOF 2020/2023 • Red: ${wwLabel ?? 'Sin datos'} • Cuerpos: ${wbLabel ?? 'Sin datos'} • Fecha: ${network.queriedAt} • GloFAS v4 • Base: ${effectiveDef.attributionText}`
+    : `Fuentes: CONAGUA DOF 2020/2023 • Capas vectoriales del usuario (${loadedUserCount}) • Copernicus EMS GloFAS v4 • Fecha: ${new Date().toLocaleDateString('es-MX')} • Base: ${effectiveDef.attributionText}`;
+  ctx.fillText(footerSources.slice(0, 165), mapX, height - 52);
   if (wmsCorsNotice) {
     ctx.fillStyle = '#b45309';
     ctx.font = 'bold 14px sans-serif';

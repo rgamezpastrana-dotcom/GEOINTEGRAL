@@ -8,6 +8,116 @@ export type HydrologicVertiente =
 
 export type ConaguaReferenceYear = 2023 | 2020;
 
+export type HydroSourceOptionId =
+  | 'auto'
+  | 'overpass'
+  | 'hydrorivers'
+  | 'hydrolakes'
+  | 'hydrobasins'
+  | 'inegi'
+  | 'user_vectors';
+
+export type HydroConcreteSourceId = Exclude<HydroSourceOptionId, 'auto'>;
+
+export type HydroCategoryStatus =
+  | 'success_with_results'
+  | 'success_empty'
+  | 'failed'
+  | 'out_of_coverage'
+  | 'not_configured'
+  | 'cancelled';
+
+export interface HydroStaticRegionFile {
+  id: string;
+  label: string;
+  format: 'fgb' | 'geojson';
+  /** Ruta relativa en public/data/... (compatible con GitHub Pages) o URL HTTPS CORS-habilitada */
+  url: string;
+  /** Extensión espacial [west, south, east, north] en WGS84 */
+  bbox: [number, number, number, number];
+  hasSpatialIndex?: boolean;
+  categories?: Array<'waterways' | 'waterBodies' | 'basins'>;
+  scaleOrResolution?: string;
+  dateOrVersion?: string;
+}
+
+export interface HydroStaticManifestEntry {
+  sourceId: HydroConcreteSourceId;
+  configured: boolean;
+  version?: string;
+  updatedAt?: string;
+  scaleOrResolution?: string;
+  coverage?: string;
+  notes?: string;
+  files: HydroStaticRegionFile[];
+}
+
+export interface HydroSourcesManifest {
+  schemaVersion: number;
+  generatedNote: string;
+  sources: HydroStaticManifestEntry[];
+}
+
+export interface HydroSourceMetadata {
+  id: HydroSourceOptionId;
+  label: string;
+  shortLabel: string;
+  supportsWaterways: boolean;
+  supportsWaterBodies: boolean;
+  supportsBasins: boolean;
+  scaleOrResolution: string;
+  coverageDescription: string;
+  limitations: string;
+  officialUrl: string;
+  secondaryUrl?: string;
+  secondaryUrlLabel?: string;
+  defaultDateOrVersion: string;
+}
+
+export interface HydroSourceAvailability {
+  id: HydroSourceOptionId;
+  label: string;
+  available: boolean;
+  availabilityKind:
+    | 'automatic'
+    | 'live_api'
+    | 'hosted_static'
+    | 'local_loaded'
+    | 'not_configured';
+  badgeText: string;
+  detailText: string;
+  hostedFilesCount: number;
+  localFileName: string | null;
+}
+
+export interface HydroCategoryProvenance {
+  category: 'waterways' | 'waterBodies' | 'basins';
+  status: HydroCategoryStatus;
+  sourceId: HydroConcreteSourceId | null;
+  sourceLabel: string;
+  scaleOrResolution: string;
+  coverage: string;
+  limitations: string;
+  dateOrVersion: string;
+  fromCache: boolean;
+  fallbackUsed: boolean;
+  detailMessage: string;
+}
+
+export interface HydroBasinAltMatch {
+  sourceId: HydroConcreteSourceId;
+  sourceLabel: string;
+  basinId: string;
+  name: string;
+  pfafId: string | null;
+  subAreaKm2: number | null;
+  upAreaKm2: number | null;
+  mainBasId: string | null;
+  properties: Record<string, string | number | boolean | null>;
+  polygons: [number, number][][][]; // MultiPolygon [lng, lat]
+  bounds: GeoBounds;
+}
+
 export interface ConaguaHydrologicRegionInfo {
   id: number;
   code: string; // e.g. "RH26"
@@ -145,7 +255,7 @@ export interface HydroWaterwayFeature {
   intermittent: 'perennial' | 'intermittent' | 'unknown';
   /** Longitud recortada estrictamente dentro del círculo de estudio (km) */
   lengthInsideCircleKm: number;
-  /** Longitud total del tramo recuperado de OSM (km) */
+  /** Longitud total del tramo recuperado de la fuente vectorial (km) */
   totalOsmWayLengthKm: number;
   /** Alias de compatibilidad: igual a lengthInsideCircleKm */
   lengthKm: number;
@@ -153,11 +263,15 @@ export interface HydroWaterwayFeature {
   distanceKm: number;
   bearingDeg: number;
   bearingCompass: string;
-  /** Geometría original del tramo OSM [lat, lng][] */
+  /** Geometría original del tramo [lat, lng][] */
   geometry: [number, number][];
   /** Subsegmentos recortados dentro del círculo de análisis [lat, lng][][] */
   clippedSegments: [number, number][][];
-  source: 'OpenStreetMap (Overpass API)';
+  source: string;
+  sourceId?: HydroConcreteSourceId;
+  /** Atributos opcionales de HydroRIVERS / cartografía hidrológica */
+  strahlerOrder?: number | null;
+  avgDischargeM3s?: number | null;
 }
 
 export type WaterBodyKind =
@@ -205,7 +319,11 @@ export interface HydroWaterBodyFeature {
   lineGeometry?: [number, number][];
   /** Compatibilidad con anillos externos simples */
   rings: [number, number][][];
-  source: 'OpenStreetMap (Overpass API)';
+  source: string;
+  sourceId?: HydroConcreteSourceId;
+  /** Atributos opcionales de HydroLAKES */
+  volumeMcm?: number | null;
+  avgDepthM?: number | null;
 }
 
 export type HydroNetworkQueryStatus =
@@ -215,35 +333,48 @@ export type HydroNetworkQueryStatus =
   | 'success_empty'
   | 'partial'
   | 'connection_error'
-  | 'service_unavailable';
+  | 'service_unavailable'
+  | 'out_of_coverage'
+  | 'not_configured'
+  | 'cancelled';
 
 export type OverpassErrorCategory =
   | 'timeout'
+  | 'budget_exceeded'
+  | 'cooldown_active'
   | 'cors_or_network'
   | 'http_error'
   | 'service_unavailable'
   | 'overpass_remark'
-  | 'invalid_json';
+  | 'invalid_json'
+  | 'cancelled';
 
 export interface OverpassSubqueryDiagnostic {
   scope: 'waterways' | 'waterBodies';
-  status: 'success' | 'error';
+  status: 'success' | 'error' | 'skipped' | 'cancelled' | 'out_of_coverage' | 'not_configured';
+  categoryStatus?: HydroCategoryStatus;
+  sourceId?: HydroConcreteSourceId | null;
+  sourceLabel?: string;
   endpointUsed: string | null;
   responseTimeMs: number;
   elementsReceived: number;
   processedGeometries: number;
   attempts: number;
+  fromCache?: boolean;
+  fallbackUsed?: boolean;
   errorCategory?: OverpassErrorCategory;
   errorMessage?: string;
 }
 
 export interface HydrologyQueryDiagnostics {
   status: HydroNetworkQueryStatus;
+  selectedSourceMode?: HydroSourceOptionId;
   serverUsed: string;
   serversTried: string[];
   queryCoordinates: Coordinates;
   searchRadiusKm: number;
   totalResponseTimeMs: number;
+  timeBudgetMs?: number;
   rawElementsReceived: number;
   processedGeometriesCount: number;
   waterwaysQuery: OverpassSubqueryDiagnostic;
@@ -251,15 +382,34 @@ export interface HydrologyQueryDiagnostics {
   errors: string[];
   updatedAt: string;
   fromCache: boolean;
+  fallbackTriggered?: boolean;
+  fallbackReason?: string | null;
 }
 
 export interface LocalHydroNetworkSummary {
   origin: Coordinates;
   radiusKm: number;
   searchAreaKm2: number;
-  /** Estado detallado de la consulta (éxito con datos, vacío, parcial) */
-  queryStatus: 'success_with_results' | 'success_empty' | 'partial';
-  /** Disponibilidad independiente por subconsulta (false si esa subconsulta falló en modo parcial) */
+  /** Fuente seleccionada por el usuario en el selector */
+  selectedSourceMode?: HydroSourceOptionId;
+  /** Estado detallado de la consulta */
+  queryStatus:
+    | 'success_with_results'
+    | 'success_empty'
+    | 'partial'
+    | 'out_of_coverage'
+    | 'not_configured'
+    | 'cancelled';
+  /** Estado riguroso e independiente por categoría */
+  waterwaysStatus?: HydroCategoryStatus;
+  waterBodiesStatus?: HydroCategoryStatus;
+  /** Procedencia y metadatos explícitos por categoría (nunca se mezclan redes de fuentes distintas) */
+  waterwaysSource?: HydroCategoryProvenance;
+  waterBodiesSource?: HydroCategoryProvenance;
+  /** Resultado opcional de HydroBASINS o capa vectorial de cuencas */
+  hydroBasinsStatus?: HydroCategoryStatus;
+  hydroBasinsMatch?: HydroBasinAltMatch | null;
+  /** Disponibilidad independiente por subconsulta (false si esa subconsulta falló, se canceló, está fuera de cobertura o no configurada) */
   waterwaysAvailable: boolean;
   waterBodiesAvailable: boolean;
   /** Conjuntos completos procesados (sin recorte arbitrario de estadísticas ni exportaciones) */
@@ -279,14 +429,14 @@ export interface LocalHydroNetworkSummary {
   truncatedWaterBodiesByCap: boolean;
   overpassRawElementsCount: number;
   overpassElementCapHit: boolean;
-  /** Distinción explícita entre segmentos cartográficos (ways) y corrientes identificadas */
+  /** Distinción explícita entre segmentos cartográficos y corrientes identificadas (0 solo cuando waterwaysAvailable === true) */
   waterwaySegmentsCount: number;
   distinctNamedStreamsCount: number;
   unnamedWaterwaySegmentsCount: number;
   identifiedWaterwaysCount: number;
-  /** Longitud total estrictamente recortada dentro del círculo de estudio (km) — null si falló subconsulta de red */
+  /** Longitud total estrictamente recortada dentro del círculo de estudio (km) — null si la categoría no está disponible */
   totalWaterwayLengthKm: number | null;
-  /** Longitud total sin recortar de los tramos OSM recuperados (referencia) */
+  /** Longitud total sin recortar de los tramos recuperados (referencia) — null si no está disponible */
   totalUnclippedWayLengthKm: number | null;
   riverCount: number;
   streamCount: number;
@@ -295,7 +445,7 @@ export interface LocalHydroNetworkSummary {
   ditchCount: number;
   waterBodyCount: number | null;
   damOrReservoirCount: number | null;
-  /** Densidad de la red cartografiada en OSM = longitud recortada / área círculo (km/km²) — null si falló red */
+  /** Densidad de la red cartografiada = longitud recortada / área círculo (km/km²) — null si la categoría no está disponible */
   estimatedDrainageDensityKmPerKm2: number | null;
   nearestWaterway: HydroWaterwayFeature | null;
   nearestWaterBody: HydroWaterBodyFeature | null;
@@ -375,16 +525,29 @@ export interface HydroOverlayConfig {
   wmsOpacity: number;
 }
 
+export type UserHydroLayerCategory = 'basins' | 'subbasins' | 'waterways' | 'waterBodies';
+
 export interface UserImportedHydroLayer {
   fileName: string;
-  format: 'geojson' | 'kml';
+  format: 'geojson' | 'kml' | 'fgb';
   featureCount: number;
   geojson: GeoJSON.FeatureCollection;
   bounds: GeoBounds;
+  category?: UserHydroLayerCategory;
+  targetSource?: HydroConcreteSourceId;
+  /** Bytes originales cuando se importa FlatGeobuf (.fgb) para reutilizar índice espacial R-Tree en consultas por radio */
+  rawFgbBytes?: Uint8Array;
+  loadedAt?: string;
+  hasLineFeatures?: boolean;
+  hasPolygonFeatures?: boolean;
+  hasPointFeatures?: boolean;
 }
+
+export type UserHydroVectorLayersMap = Partial<Record<UserHydroLayerCategory, UserImportedHydroLayer>>;
 
 export interface HydrologyAnalysisState {
   referenceYear: ConaguaReferenceYear;
+  hydroSourceMode: HydroSourceOptionId;
   basinStatus: 'idle' | 'loading' | 'success' | 'outside_mexico' | 'error';
   basinMatch: ConaguaBasinMatch | null;
   basinError: string | null;
@@ -401,11 +564,21 @@ export interface HydrologyAnalysisState {
   networkData: LocalHydroNetworkSummary | null;
   networkError: string | null;
   networkDiagnostics: HydrologyQueryDiagnostics | null;
+  retryingCategory: 'waterways' | 'waterBodies' | null;
   searchRadiusKm: number;
 
   dischargeData: GlofasDischargeData;
 
   overlayConfig: HydroOverlayConfig;
+  /** Capas vectoriales subidas por el usuario por categoría (cuencas, subcuencas, red hídrica, cuerpos de agua) */
+  userVectorLayers: UserHydroVectorLayersMap;
+  /** Visibilidad independiente en mapa 2D y exportaciones por categoría de capa vectorial del usuario */
+  userVectorLayerVisibility: Record<UserHydroLayerCategory, boolean>;
+  /** Capa vectorial principal importada (compatibilidad) */
   importedLayer: UserImportedHydroLayer | null;
+  /** Datasets locales cargados por fuente alternativa */
+  sourceDatasets: Partial<Record<HydroConcreteSourceId, UserImportedHydroLayer>>;
+  /** Catálogo estático alojado en public/data/hydro_sources_manifest.json */
+  manifestEntries: HydroStaticManifestEntry[];
   importError: string | null;
 }

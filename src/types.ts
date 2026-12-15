@@ -1,3 +1,9 @@
+import type {
+  AllEt0MethodsResult,
+  KoppenGeigerClassification,
+  OmbrothermicAnalysis,
+} from './types/bioclimate';
+
 export interface Coordinates {
   lat: number;
   lng: number;
@@ -51,6 +57,8 @@ export interface MonthlyClimate {
   validYearsTemp?: number;
   validYearsPrecip?: number;
   validYearsHumidity?: number;
+  et0FaoMm?: number | null;
+  validYearsEt0?: number;
   isTempRangeEstimated?: boolean;
 }
 
@@ -120,11 +128,13 @@ export interface ClimateSourceMetadata {
     temperature: VariableValidYearsRange;
     precipitation: VariableValidYearsRange;
     humidity: VariableValidYearsRange | null;
+    et0?: VariableValidYearsRange | null;
   };
   spatialResolution: string;
   gridElevationMeters: number | null;
   tempRangeMethod: 'direct_daily_mean' | 'diurnal_range_derived';
   humidityAvailable: boolean;
+  et0FaoAvailable?: boolean;
   isFallback: boolean;
 }
 
@@ -175,11 +185,15 @@ export interface ClimateData {
   annualMaxTemp: number;
   annualMinTemp: number;
   annualPrecipitation: number;
+  annualEt0FaoMm?: number | null;
   avgHumidity: number | null;
   climateType: string;
   description: string;
   monthly: MonthlyClimate[];
+  koppenGeiger?: KoppenGeigerClassification | null;
   garcia?: EnriquetaGarciaClimate;
+  ombrothermic?: OmbrothermicAnalysis | null;
+  et0Methods?: AllEt0MethodsResult;
   doubleVerification?: DoubleVerificationData;
   sourceMetadata?: ClimateSourceMetadata;
   isMexicoTerritory?: boolean;

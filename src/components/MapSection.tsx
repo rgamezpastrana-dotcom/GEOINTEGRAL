@@ -153,6 +153,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
           network: hydrologyProps.networkData,
           discharge: hydrologyProps.dischargeData,
           overlayConfig: hydrologyProps.overlayConfig,
+          userVectorLayers: hydrologyProps.userVectorLayers,
           importedLayer: hydrologyProps.importedLayer,
         });
         if (wmsCorsNotice) {
@@ -791,12 +792,16 @@ export const MapSection: React.FC<MapSectionProps> = ({
                   <span>Cuenca CONAGUA (Sin disp.)</span>
                 </div>
                 <div className="flex items-center gap-2">
+                  <span className="inline-block w-4 h-2.5 rounded-xs bg-indigo-500/15 border border-dashed border-indigo-700" />
+                  <span>Cuencas / Subcuencas (usuario)</span>
+                </div>
+                <div className="flex items-center gap-2">
                   <span className="inline-block w-4 h-[2.5px] bg-blue-700" />
-                  <span>Ríos / Arroyos (OSM)</span>
+                  <span>Red hídrica (usuario)</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="inline-block w-3 h-3 rounded-full bg-cyan-400/45 border border-cyan-700" />
-                  <span>Cuerpos de agua / Presas</span>
+                  <span>Cuerpos de agua (usuario)</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="inline-block w-4 h-2.5 rounded-xs bg-amber-400/20 border border-dashed border-amber-600" />

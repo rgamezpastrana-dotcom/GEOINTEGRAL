@@ -561,6 +561,8 @@ export default function App() {
             dischargeData: hydrology.state.dischargeData,
             searchRadiusKm: hydrology.state.searchRadiusKm,
             overlayConfig: hydrology.state.overlayConfig,
+            userVectorLayers: hydrology.state.userVectorLayers,
+            userVectorLayerVisibility: hydrology.state.userVectorLayerVisibility,
             importedLayer: hydrology.state.importedLayer,
             fitBoundsTarget: hydrology.fitBoundsRequest,
           }}
@@ -677,14 +679,16 @@ export default function App() {
             activeBasemap={activeBasemap}
             getMapViewport={getMapViewport}
             onReferenceYearChange={hydrology.setReferenceYear}
-            onSearchRadiusChange={hydrology.setSearchRadiusKm}
             onRefresh={hydrology.refreshAnalysis}
             onToggleWmsLayer={hydrology.toggleWmsLayer}
             onUpdateOverlayConfig={hydrology.updateOverlayConfig}
             onFitToBasin={hydrology.handleFitToBasin}
             onSelectCoordinates={handleSelectLocation}
-            onImportVectorFile={hydrology.handleImportHydroVector}
-            onClearImportedLayer={hydrology.handleClearImportedLayer}
+            onImportUserVectorLayer={hydrology.handleImportUserVectorLayer}
+            onToggleUserLayerVisibility={hydrology.handleToggleUserLayerVisibility}
+            onFitToUserLayer={hydrology.handleFitToUserLayer}
+            onClearUserVectorLayer={hydrology.handleClearUserVectorLayer}
+            onClearAllUserVectorLayers={hydrology.handleClearAllUserVectorLayers}
           />
         )}
       </main>

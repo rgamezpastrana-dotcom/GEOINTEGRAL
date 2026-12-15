@@ -2,38 +2,86 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { serialize as serializeFgb } from 'flatgeobuf/geojson';
+import { writeArrayBuffer } from 'geotiff';
 import proj4 from 'proj4';
 import { MEXICAN_CLIMATE_STATIONS } from '../src/data/mexicoStations';
-import type { ClimateSourceMetadata, MonthlyClimate, StationVerification } from '../src/types';
-import type { ConaguaBasinsDataset } from '../src/types/hydrology';
+import type { ClimateSourceMetadata, LocationReport, MonthlyClimate, StationVerification } from '../src/types';
+import type {
+  ConaguaBasinsDataset,
+  HydroSourcesManifest,
+  UserImportedHydroLayer,
+} from '../src/types/hydrology';
 import type { PolygonWithHoles, SurfaceRasterExportSnapshot } from '../src/types/terrain';
 import {
   OUT_OF_MEXICO_GARCIA_NOTICE,
+  aggregateMonthlyEt0FromDailySeries,
   buildReferenceStationComparison,
   isPointInMexicoTerritory,
 } from '../src/utils/climateAndElevation';
+import {
+  classifyKoppenGeiger,
+  classifyUnepAridityIndex,
+  computeAllEt0Methods,
+  computeAridityAnalysis,
+  computeClimaticWaterBalance,
+  computeDeMartonneIndex,
+  computeLangIndex,
+  computeOmbrothermicAnalysis,
+  computeUnepAridityIndex,
+  detectCyclicPeriods,
+} from '../src/utils/bioclimate/bioclimateAnalysis';
+import {
+  bagnoulsGaussenPrecipToTempUnits,
+  buildBetweenCurveSegments,
+  walterLiethPrecipToTempUnits,
+} from '../src/utils/bioclimate/bioclimateChartRenderer';
+import { buildBioclimateCsvText } from '../src/utils/bioclimate/bioclimateExports';
+import {
+  GLOBAL_ARIDITY_V3_PERIOD,
+  GLOBAL_ARIDITY_V3_REFERENCE_URL,
+  inferGlobalAridityLayerMetadata,
+  sampleGlobalAridityGeoTiff,
+} from '../src/utils/bioclimate/globalAridityGeoTiff';
 import { classifyEnriquetaGarcia } from '../src/utils/enriquetaGarcia';
 import { toUTM } from '../src/utils/geo';
 import {
   MAX_MAP_DISPLAY_WATERWAYS,
   OVERPASS_CLIENT_TIMEOUT_MS,
+  OVERPASS_ENDPOINT_COOLDOWN_MS,
   OVERPASS_ENDPOINTS,
+  OVERPASS_MAX_ATTEMPTS_PER_ENDPOINT,
   OVERPASS_SERVER_TIMEOUT_SEC,
+  OVERPASS_TOTAL_BUDGET_MS,
   buildHydrologyCsvText,
   buildHydrologyGeoJson,
   buildWaterBodiesOverpassQuery,
   buildWaterwaysOverpassQuery,
+  clearHydrologyCaches,
   clipPolylineToCircle,
   computePolylineLengthKm,
   computeRingAreaHa,
+  fetchHydroNetworkBySource,
   findConaguaBasinAtPoint,
+  getOverpassEndpointCooldownMs,
   getWgs84MetersPerDeg,
   parseGlofasApiResponse,
   parseOverpassHydroResponse,
   pointToPolylineDistanceKm,
+  resetOverpassCooldowns,
   validateBasinTopology,
   validateOverpassPayload,
 } from '../src/utils/hydrology/hydrologyService';
+import {
+  HYDRO_SOURCE_CATALOG,
+  HYDRO_SOURCE_OPTIONS_ORDER,
+  evaluateHydroSourcesAvailability,
+} from '../src/utils/hydrology/hydroSourcesRegistry';
+import {
+  computeFeatureCollectionBounds,
+  queryAlternativeHydroSource,
+  readFlatGeobufFeatures,
+} from '../src/utils/hydrology/hydroAlternativeSources';
 import {
   buildGeoTiffMetadataForSnapshot,
   reprojectWebMercatorSnapshotToWgs84,
@@ -1668,4 +1716,932 @@ describe('10. Hidrología — CONAGUA (DOF 2023 y 2020), topología, recorte, mu
     assert.equal(fullStats.truncatedWaterwaysByCap, true);
   });
 });
+
+// ===========================================================================
+// 11. ANÁLISIS BIOCLIMÁTICO: OMBROTÉRMICO, ARIDEZ, ET0, BALANCE HÍDRICO Y GLOBAL AI v3
+// ===========================================================================
+describe('11. Análisis Bioclimático — Ombrotérmico, Aridez, ET₀, Balance Hídrico y Global AI v3', () => {
+  it('identifica meses secos (P <= 2T), maneja igualdad exacta (P = 2T) y temperaturas bajo cero (T < 0)', () => {
+    const monthly = makeMonthlySeries(
+      [-4, -2, 10, 15, 20, 22, 20, 20, 18, 14, 5, -1],
+      [2, 5, 20, 25, 30, 80, 120, 110, 60, 28, 15, 3]
+    );
+    const ombro = computeOmbrothermicAnalysis(monthly);
+    assert.ok(ombro);
+
+    // Meses con T < 0: Ene (-4), Feb (-2), Dic (-1) -> 3 meses con T < 0, NO secos (2T < 0 <= P)
+    const subZeroCount = ombro.months.filter((m) => m.isSubZeroTemp).length;
+    assert.equal(ombro.hasSubZeroMonths, true);
+    assert.equal(subZeroCount, 3);
+    assert.equal(ombro.months[0].isDry, false);
+    assert.equal(ombro.months[1].isDry, false);
+    assert.equal(ombro.months[11].isDry, false);
+    assert.equal(ombro.months[0].ombrothermicDeficitMm, 0);
+
+    // Marzo: T = 10, P = 20 -> P === 2T (igualdad exacta -> tratado como seco, déficit 0)
+    // Octubre: T = 14, P = 28 -> P === 2T (igualdad exacta -> tratado como seco, déficit 0)
+    assert.equal(ombro.equalityBoundaryMonths.length, 2);
+    assert.equal(ombro.months[2].isEqualityBoundary, true);
+    assert.equal(ombro.months[2].isDry, true);
+    assert.equal(ombro.months[2].ombrothermicDeficitMm, 0);
+    assert.equal(ombro.months[9].isEqualityBoundary, true);
+    assert.equal(ombro.months[9].isDry, true);
+
+    // Abril: T = 15 (2T=30), P = 25 -> déficit 5
+    // Mayo: T = 20 (2T=40), P = 30 -> déficit 10 (mes pico)
+    assert.equal(ombro.months[3].isDry, true);
+    assertClose(ombro.months[3].ombrothermicDeficitMm, 5, 1e-6, 'déficit Abril');
+    assert.equal(ombro.months[4].isDry, true);
+    assertClose(ombro.months[4].ombrothermicDeficitMm, 10, 1e-6, 'déficit Mayo');
+
+    assert.equal(ombro.dryMonthsCount, 4); // Mar, Abr, May, Oct
+    assert.equal(ombro.nonDryMonthsCount, 8);
+    assertClose(ombro.dryMonthsPercentage, 33.3, 0.1, '% meses secos');
+    assertClose(ombro.cumulativeOmbrothermicDeficitMm, 15, 1e-6, 'déficit acumulado');
+    assert.equal(ombro.peakDeficitMonth?.monthIndex, 4);
+    assertClose(ombro.peakDeficitMonth?.deficitMm, 10, 1e-6, 'déficit máximo');
+    assert.ok(ombro.physicalDeficitDisclaimer.toLowerCase().includes('no representa un déficit hídrico físico'));
+  });
+
+  it('verifica relación exacta P = 2T en Bagnouls-Gaussen, compresión 1:10 (>100 mm) en Walter-Lieth e intersección poligonal', () => {
+    // Bagnouls-Gaussen: P = 2T en todo el rango
+    assertClose(bagnoulsGaussenPrecipToTempUnits(0), 0, 1e-9, 'BG 0 mm');
+    assertClose(bagnoulsGaussenPrecipToTempUnits(40), 20, 1e-9, 'BG 40 mm');
+    assertClose(bagnoulsGaussenPrecipToTempUnits(200), 100, 1e-9, 'BG 200 mm');
+
+    // Walter-Lieth: P = 2T hasta 100 mm (100 mm -> 50 °C-eq), luego 1:10 (+100 mm -> +10 °C-eq)
+    assertClose(walterLiethPrecipToTempUnits(0), 0, 1e-9, 'WL 0 mm');
+    assertClose(walterLiethPrecipToTempUnits(60), 30, 1e-9, 'WL 60 mm');
+    assertClose(walterLiethPrecipToTempUnits(100), 50, 1e-9, 'WL 100 mm');
+    assertClose(walterLiethPrecipToTempUnits(200), 60, 1e-9, 'WL 200 mm');
+    assertClose(walterLiethPrecipToTempUnits(350), 75, 1e-9, 'WL 350 mm');
+
+    // Cruce exacto entre dos meses (y crece hacia abajo): mes 0 seco (yT=20, yP=40), mes 1 húmedo (yT=40, yP=20)
+    const segs = buildBetweenCurveSegments([0, 100], [20, 40], [40, 20]);
+    assert.equal(segs.dryPolygons.length, 1);
+    assert.equal(segs.humidPolygons.length, 1);
+    assertClose(segs.dryPolygons[0][1][0], 50, 1e-9, 'X cruce exacto');
+    assertClose(segs.dryPolygons[0][1][1], 30, 1e-9, 'Y cruce exacto');
+  });
+
+  it('detecta periodos secos y con déficit hídrico que cruzan diciembre–enero (continuidad cíclica)', () => {
+    const names = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+
+    // Secos en Nov, Dic, Ene, Feb (4 meses cruzando Dic-Ene) y otro en Jul (1 mes)
+    const flags = [true, true, false, false, false, false, true, false, false, false, true, true];
+    const periods = detectCyclicPeriods(flags, names);
+    assert.equal(periods.length, 2);
+
+    const wrapPeriod = periods.find((p) => p.wrapsYearBoundary);
+    assert.ok(wrapPeriod, 'debe detectar periodo continuo cruzando diciembre-enero');
+    assert.equal(wrapPeriod?.startMonthIndex, 10); // Nov
+    assert.equal(wrapPeriod?.endMonthIndex, 1); // Feb
+    assert.equal(wrapPeriod?.lengthMonths, 4);
+    assert.ok(wrapPeriod?.label.startsWith('Nov–Feb'));
+
+    const midPeriod = periods.find((p) => !p.wrapsYearBoundary);
+    assert.equal(midPeriod?.lengthMonths, 1);
+    assert.ok(midPeriod?.label.startsWith('Jul'));
+
+    // Casos extremos: 12/12 meses secos y 0/12 meses secos
+    const allDry = detectCyclicPeriods(Array(12).fill(true), names);
+    assert.equal(allDry.length, 1);
+    assert.equal(allDry[0].lengthMonths, 12);
+
+    const noneDry = detectCyclicPeriods(Array(12).fill(false), names);
+    assert.equal(noneDry.length, 0);
+  });
+
+  it('valida todos los umbrales exactos y dominios inválidos de De Martonne, Lang y UNEP', () => {
+    // De Martonne: IDM = P / (T + 10), dominio T > -10 °C
+    assert.equal(computeDeMartonneIndex(400, -10, 'test').status, 'invalid_domain');
+    assert.equal(computeDeMartonneIndex(400, -15, 'test').status, 'invalid_domain');
+    assert.equal(computeDeMartonneIndex(400, -15, 'test').value, null);
+
+    // Fronteras exactas De Martonne (<5, 5-<10, 10-<20, 20-<30, 30-<60, >=60) con T=10 -> T+10=20
+    assert.equal(computeDeMartonneIndex(80, 10, 'test').category, 'Hiperárido / Desértico'); // 4.0
+    assert.equal(computeDeMartonneIndex(100, 10, 'test').category, 'Árido'); // 5.0
+    assert.equal(computeDeMartonneIndex(200, 10, 'test').category, 'Semiárido'); // 10.0
+    assert.equal(computeDeMartonneIndex(400, 10, 'test').category, 'Subhúmedo / Mediterráneo'); // 20.0
+    assert.equal(computeDeMartonneIndex(600, 10, 'test').category, 'Húmedo'); // 30.0
+    assert.equal(computeDeMartonneIndex(1200, 10, 'test').category, 'Perhúmedo'); // 60.0
+
+    // Lang: IL = P / T, dominio T > 0 °C
+    assert.equal(computeLangIndex(500, 0, 'test').status, 'invalid_domain');
+    assert.equal(computeLangIndex(500, -2, 'test').status, 'invalid_domain');
+    assert.equal(computeLangIndex(500, -2, 'test').value, null);
+
+    // Fronteras exactas Lang (<40, 40-<60, 60-<100, 100-<160, >=160) con T=10
+    assert.equal(computeLangIndex(390, 10, 'test').category, 'Árido / Desértico'); // 39
+    assert.equal(computeLangIndex(400, 10, 'test').category, 'Semiárido / Estepario'); // 40
+    assert.equal(computeLangIndex(600, 10, 'test').category, 'Subhúmedo / Sabana-Bosque claro'); // 60
+    assert.equal(computeLangIndex(1000, 10, 'test').category, 'Húmedo / Bosque denso'); // 100
+    assert.equal(computeLangIndex(1600, 10, 'test').category, 'Perhúmedo'); // 160
+
+    // UNEP: IA = P / ETP, fronteras exactas (<0.05, 0.05-<0.20, 0.20-<0.50, 0.50-<0.65, >=0.65)
+    assert.equal(classifyUnepAridityIndex(0.049).category, 'Hiperárido');
+    assert.equal(classifyUnepAridityIndex(0.05).category, 'Árido');
+    assert.equal(classifyUnepAridityIndex(0.199).category, 'Árido');
+    assert.equal(classifyUnepAridityIndex(0.20).category, 'Semiárido');
+    assert.equal(classifyUnepAridityIndex(0.499).category, 'Semiárido');
+    assert.equal(classifyUnepAridityIndex(0.50).category, 'Subhúmedo seco');
+    assert.equal(classifyUnepAridityIndex(0.649).category, 'Subhúmedo seco');
+    assert.equal(classifyUnepAridityIndex(0.65).category, 'Fuera de las categorías de tierras secas');
+
+    // UNEP con ETP faltante -> missing_data (nunca inventa valor)
+    const unavailEt0 = computeAllEt0Methods(
+      makeMonthlySeries(Array(12).fill(20), Array(12).fill(50)),
+      19.4
+    ).open_meteo_fao;
+    const unepUnavail = computeUnepAridityIndex(600, unavailEt0);
+    assert.equal(unepUnavail.status, 'missing_data');
+    assert.equal(unepUnavail.value, null);
+  });
+
+  it('agrega ET₀ diaria mensual por año antes de promediar, rechaza series incompletas y jamás sustituye silenciosamente métodos ET₀', () => {
+    // 1. Serie diaria sintética completa para 30 años (1991-2020) con ET0 = 4.0 mm/día en enero (31 días = 124 mm/mes)
+    const times: string[] = [];
+    const et0Daily: Array<number | null> = [];
+    for (let yr = 1991; yr <= 2020; yr++) {
+      for (let m = 1; m <= 12; m++) {
+        const days = new Date(Date.UTC(yr, m, 0)).getUTCDate();
+        for (let d = 1; d <= days; d++) {
+          const mm = String(m).padStart(2, '0');
+          const dd = String(d).padStart(2, '0');
+          times.push(`${yr}-${mm}-${dd}`);
+          et0Daily.push(m === 1 ? 4.0 : 3.0);
+        }
+      }
+    }
+    const agg = aggregateMonthlyEt0FromDailySeries(times, et0Daily, 25);
+    assertClose(agg.monthlyNormalsMm[0], 124.0, 0.05, 'Enero = 31 * 4.0 mm');
+    assert.equal(agg.validYearsPerMonth[0], 30);
+    assert.ok(agg.annualNormalMm !== null && agg.annualNormalMm > 1100);
+
+    // 2. Serie con pocos años válidos (<25) -> rechazada con null, sin inventar valores
+    const shortAgg = aggregateMonthlyEt0FromDailySeries(times.slice(0, 365 * 5), et0Daily.slice(0, 365 * 5), 25);
+    assert.equal(shortAgg.annualNormalMm, null);
+    assert.equal(shortAgg.monthlyNormalsMm[0], null);
+
+    // 3. Simulación NASA POWER (sin ET0 FAO-56 y Tmax/Tmin derivados):
+    // open_meteo_fao DEBE permanecer 'unavailable' (sin sustituir por Thornthwaite/Hargreaves),
+    // mientras Hargreaves advierte explícitamente que Tmax/Tmin son derivados.
+    const nasaMeta: ClimateSourceMetadata = {
+      providerName: 'NASA POWER (MERRA-2)',
+      modelId: 'MERRA-2',
+      dataset: 'NASA POWER Climatology 1991–2020',
+      period: '1991–2020 (30 años)',
+      yearsCount: 30,
+      spatialResolution: '~50 km (0.5°)',
+      gridElevationMeters: null,
+      tempRangeMethod: 'diurnal_range_derived',
+      humidityAvailable: true,
+      et0FaoAvailable: false,
+      isFallback: true,
+    };
+    const nasaMonthly = makeMonthlySeries(
+      [14, 15.5, 18, 20, 21, 19.5, 18.5, 18.5, 18, 17, 15.5, 14.2],
+      [12, 10, 14, 28, 65, 140, 175, 165, 130, 48, 15, 10]
+    );
+    const methods = computeAllEt0Methods(nasaMonthly, 19.43, nasaMeta);
+    assert.equal(methods.open_meteo_fao.status, 'unavailable');
+    assert.equal(methods.open_meteo_fao.annualMm, null);
+    assert.equal(methods.thornthwaite.status, 'available');
+    assert.ok((methods.thornthwaite.annualMm ?? 0) > 500);
+    assert.equal(methods.hargreaves_samani.status, 'available');
+    assert.equal(methods.hargreaves_samani.usesEstimatedTempRange, true);
+    assert.ok(methods.hargreaves_samani.limitationNote.toLowerCase().includes('derivad'));
+
+    // Balance hídrico sobre método no disponible -> available: false, totales null (jamás 0)
+    const wbUnavailable = computeClimaticWaterBalance(nasaMonthly, methods.open_meteo_fao);
+    assert.equal(wbUnavailable.available, false);
+    assert.equal(wbUnavailable.annualClimateBalanceMm, null);
+    assert.equal(wbUnavailable.annualCumulativeDeficitMm, null);
+
+    // Balance hídrico sobre Thornthwaite -> identidades exactas BH = P - ETP y suma de déficit/excedente
+    const wbThorn = computeClimaticWaterBalance(nasaMonthly, methods.thornthwaite);
+    assert.equal(wbThorn.available, true);
+    assert.ok(wbThorn.soilBalanceDisclaimer.toLowerCase().includes('suelo'));
+    for (const row of wbThorn.months) {
+      assert.ok(row.etpMm !== null && row.balanceMm !== null);
+      assertClose(row.balanceMm!, row.precipitationMm - row.etpMm!, 0.15, `BH ${row.month}`);
+      assertClose(row.potentialDeficitMm!, Math.max(0, row.etpMm! - row.precipitationMm), 0.15, `Def ${row.month}`);
+      assertClose(row.potentialSurplusMm!, Math.max(0, row.precipitationMm - row.etpMm!), 0.15, `Exc ${row.month}`);
+    }
+    assertClose(
+      wbThorn.annualClimateBalanceMm!,
+      wbThorn.annualPrecipMm - wbThorn.annualEtpMm!,
+      0.25,
+      'BH anual'
+    );
+  });
+
+  it('muestrea un GeoTIFF real Global AI & PET v3 en memoria con factor 0.0001, detección NoData y contraste 1970–2000 vs 1991–2020', async () => {
+    assert.equal(
+      GLOBAL_ARIDITY_V3_REFERENCE_URL,
+      'https://www.global-ai-pet.org/global-aridity-index-pet-database/'
+    );
+    assert.ok(GLOBAL_ARIDITY_V3_PERIOD.includes('1970–2000'));
+
+    const inferredAi = inferGlobalAridityLayerMetadata('awi_pm_sr_yr_v3.tif');
+    assert.equal(inferredAi.layerKind, 'ai_v3');
+    assert.equal(inferredAi.defaultScaleFactor, 0.0001);
+
+    // Crear un GeoTIFF real 4×4 en EPSG:4326 cubriendo [-100..-96, 18..22] (1°/px)
+    // Fila 0 = lat [21..22], Fila 1 = lat [20..21], Fila 2 = lat [19..20], Fila 3 = lat [18..19]
+    // Col 0 = lon [-100..-99], Col 1 = lon [-99..-98], Col 2 = lon [-98..-97], Col 3 = lon [-97..-96]
+    // Ponemos valor bruto 4200 (AI = 0.4200 -> Semiárido) en (row 2, col 1 -> lat 19.5, lon -98.5)
+    // y valor NoData (-9999) en (row 0, col 0 -> lat 21.5, lon -99.5)
+    const values = new Float32Array(16).fill(7500);
+    values[2 * 4 + 1] = 4200;
+    values[0 * 4 + 0] = -9999;
+
+    const ab = await writeArrayBuffer(values, {
+      height: 4,
+      width: 4,
+      SamplesPerPixel: 1,
+      BitsPerSample: [32],
+      SampleFormat: [3],
+      ModelPixelScale: [1, 1, 0],
+      ModelTiepoint: [0, 0, 0, -100, 22, 0],
+      GeographicTypeGeoKey: 4326,
+      GTModelTypeGeoKey: 2,
+      GTRasterTypeGeoKey: 1,
+      GDAL_NODATA: '-9999',
+    });
+
+    const sampleValid = await sampleGlobalAridityGeoTiff(ab, 'global_ai_v3_test.tif', {
+      coords: { lat: 19.5, lng: -98.5 },
+      layerKind: 'ai_v3',
+      scaleFactor: 0.0001,
+      activeNormalPeriod: '1991–2020 (30 años)',
+    });
+    assert.equal(sampleValid.isNoData, false);
+    assert.equal(sampleValid.rawValue, 4200);
+    assertClose(sampleValid.scaledValue, 0.42, 1e-6, 'AI escalado 4200 * 0.0001');
+    assert.equal(sampleValid.unepCategory, 'Semiárido');
+    assert.ok(sampleValid.referencePeriod.includes('1970–2000'));
+    assert.ok(sampleValid.comparisonNote.includes('1970–2000'));
+    assert.ok(sampleValid.comparisonNote.includes('1991–2020'));
+
+    const sampleNoData = await sampleGlobalAridityGeoTiff(ab, 'global_ai_v3_test.tif', {
+      coords: { lat: 21.5, lng: -99.5 },
+      layerKind: 'ai_v3',
+      scaleFactor: 0.0001,
+    });
+    assert.equal(sampleNoData.isNoData, true);
+    assert.equal(sampleNoData.scaledValue, null);
+    assert.equal(sampleNoData.unepCategory, null);
+  });
+
+  it('clasifica Köppen-Geiger independientemente y mantiene coherencia completa en la exportación CSV bioclimática', () => {
+    // Casos canónicos Köppen-Geiger (Peel et al., 2007)
+    const kgAf = classifyKoppenGeiger(
+      makeMonthlySeries(Array(12).fill(26.5), Array(12).fill(210)),
+      17.5
+    );
+    assert.equal(kgAf?.code, 'Af');
+
+    const kgBWh = classifyKoppenGeiger(
+      makeMonthlySeries(
+        [15, 17, 20, 24, 28, 32, 33, 32, 29, 25, 19, 15],
+        [12, 8, 5, 2, 1, 5, 25, 30, 15, 8, 6, 10]
+      ),
+      29.1
+    );
+    assert.equal(kgBWh?.code, 'BWh');
+
+    const kgCwb = classifyKoppenGeiger(
+      makeMonthlySeries(
+        [12.5, 14.0, 16.5, 18.5, 19.2, 18.0, 17.0, 17.0, 16.5, 15.5, 14.0, 13.3],
+        [10, 8, 12, 25, 60, 140, 170, 165, 125, 45, 12, 8]
+      ),
+      19.43
+    );
+    assert.equal(kgCwb?.code, 'Cwb');
+
+    const kgSouthCsa = classifyKoppenGeiger(
+      makeMonthlySeries(
+        [23, 22.5, 20, 16, 13, 10, 9.5, 11, 13.5, 16.5, 19.5, 22],
+        [5, 6, 12, 35, 85, 120, 115, 90, 50, 25, 10, 6]
+      ),
+      -33.45
+    );
+    assert.equal(kgSouthCsa?.code, 'Csa');
+    assert.equal(kgSouthCsa?.hemisphere, 'S');
+
+    // Coherencia del CSV bioclimático y aridez
+    const monthlyWithEt0: MonthlyClimate[] = makeMonthlySeries(
+      [12.5, 14.0, 16.5, 18.5, 19.2, 18.0, 17.0, 17.0, 16.5, 15.5, 14.0, 13.3],
+      [10, 8, 12, 25, 60, 140, 170, 165, 125, 45, 12, 8]
+    ).map((m) => ({ ...m, et0FaoMm: 100, validYearsEt0: 30 }));
+
+    const garcia = classifyEnriquetaGarcia(16.0, 780, monthlyWithEt0, 19.43, -99.13, 2240, 'CDMX');
+    const meta: ClimateSourceMetadata = {
+      providerName: 'Open-Meteo Historical Archive',
+      modelId: 'era5_seamless',
+      dataset: 'ERA5-Seamless',
+      period: '1991–2020 (30 años)',
+      yearsCount: 30,
+      spatialResolution: '~9 km (0.1°)',
+      gridElevationMeters: 2240,
+      tempRangeMethod: 'direct_daily_mean',
+      humidityAvailable: true,
+      et0FaoAvailable: true,
+      isFallback: false,
+    };
+    const et0Methods = computeAllEt0Methods(monthlyWithEt0, 19.43, meta);
+    const aridCheck = computeAridityAnalysis(780, 16.0, et0Methods.open_meteo_fao, 'Open-Meteo');
+    assertClose(aridCheck.unep.value, 0.65, 1e-6, 'AI UNEP = 780/1200');
+    assert.ok(aridCheck.aridityVsDroughtNote.toLowerCase().includes('sequía'));
+
+    const fakeReport: LocationReport = {
+      coordinates: { lat: 19.43, lng: -99.13 },
+      dms: {
+        lat: { degrees: 19, minutes: 25, seconds: 48, direction: 'N', formatted: '19°25\'48" N' },
+        lng: { degrees: 99, minutes: 7, seconds: 48, direction: 'W', formatted: '99°07\'48" W' },
+        fullFormatted: '19°25\'48" N, 99°07\'48" W',
+      },
+      utm: {
+        zone: 14,
+        hemisphere: 'N',
+        easting: 486350,
+        northing: 2148500,
+        centralMeridian: -99,
+        convergenceDeg: 0,
+        scaleFactor: 0.9996,
+        formatted: '14N 486350 E, 2148500 N',
+      },
+      localityName: 'Ciudad de México',
+      administrativeArea: 'CDMX',
+      country: 'México',
+      address: 'Ciudad de México, México',
+      elevation: { elevationMeters: 2240, status: 'success', source: 'open-meteo' },
+      climate: {
+        climateType: garcia.climateName,
+        description: garcia.detailedDescription,
+        stationNote: 'Celda Open-Meteo CDMX',
+        annualMeanTemp: 16.0,
+        annualMaxTemp: 23.0,
+        annualMinTemp: 9.0,
+        annualPrecipitation: 780,
+        annualEt0FaoMm: 1200,
+        avgHumidity: 62,
+        monthly: monthlyWithEt0,
+        garcia,
+        koppenGeiger: kgCwb,
+        ombrothermic: computeOmbrothermicAnalysis(monthlyWithEt0),
+        et0Methods,
+        sourceMetadata: meta,
+        isMexicoTerritory: true,
+        status: 'success',
+      },
+      nearbyLocalities: [],
+      timestamp: '2026-01-01',
+    };
+
+    const csv = buildBioclimateCsvText(fakeReport, { selectedEt0Method: 'open_meteo_fao' });
+    assert.ok(csv.includes('Köppen-Geiger'));
+    assert.ok(csv.includes('Cwb'));
+    assert.ok(csv.includes('De Martonne'));
+    assert.ok(csv.includes('Lang'));
+    assert.ok(csv.includes('UNEP'));
+    assert.ok(csv.includes('0.650') || csv.includes('0.65'), 'AI UNEP = 780 / 1200 = 0.65');
+    assert.ok(csv.toLowerCase().includes('aridez'), 'debe incluir distinción aridez vs. sequía');
+    assert.ok(csv.toLowerCase().includes('suelo'), 'debe incluir nota de balance climático no edáfico');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 12. HIDROLOGÍA MULTIFUENTE, OPTIMIZACIÓN OVERPASS Y FLATGEOBUF
+// ---------------------------------------------------------------------------
+
+describe('12. Hidrología multifuente, enfriamiento/caché Overpass y FlatGeobuf con índice espacial', () => {
+  it('incluye las 7 fuentes oficiales, notas científicas HydroRIVERS/HydroLAKES y manifiesto estático honesto', () => {
+    assert.deepEqual(HYDRO_SOURCE_OPTIONS_ORDER, [
+      'auto',
+      'overpass',
+      'hydrorivers',
+      'hydrolakes',
+      'hydrobasins',
+      'inegi',
+      'user_vectors',
+    ]);
+    assert.equal(
+      HYDRO_SOURCE_CATALOG.hydrorivers.officialUrl,
+      'https://www.hydrosheds.org/products/hydrorivers'
+    );
+    assert.equal(
+      HYDRO_SOURCE_CATALOG.hydrolakes.officialUrl,
+      'https://www.hydrosheds.org/products/hydrolakes'
+    );
+    assert.equal(
+      HYDRO_SOURCE_CATALOG.hydrobasins.officialUrl,
+      'https://www.hydrosheds.org/products/hydrobasins'
+    );
+    assert.equal(HYDRO_SOURCE_CATALOG.overpass.secondaryUrl, 'https://download.geofabrik.de/');
+
+    // Rigor científico obligatorio
+    assert.ok(
+      HYDRO_SOURCE_CATALOG.hydrorivers.limitations.toLowerCase().includes('arroyos') &&
+        HYDRO_SOURCE_CATALOG.hydrorivers.limitations.toLowerCase().includes('zanjas'),
+      'HydroRIVERS debe advertir que no representa necesariamente arroyos pequeños ni zanjas'
+    );
+    assert.ok(
+      HYDRO_SOURCE_CATALOG.hydrolakes.limitations.includes('10 hect'),
+      'HydroLAKES debe advertir umbral ≥ 10 hectáreas'
+    );
+
+    // Verificar manifiesto estático real en public/data/hydro_sources_manifest.json
+    const manifestPath = path.resolve(process.cwd(), 'public/data/hydro_sources_manifest.json');
+    const rawManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as HydroSourcesManifest;
+    assert.ok(Array.isArray(rawManifest.sources) && rawManifest.sources.length >= 4);
+    for (const entry of rawManifest.sources) {
+      assert.equal(entry.configured, false, `Fuente ${entry.sourceId} sin archivos alojados no debe declararse configured=true`);
+      assert.equal(entry.files.length, 0);
+    }
+
+    const avail = evaluateHydroSourcesAvailability(rawManifest.sources, {});
+    const hrAvail = avail.find((a) => a.id === 'hydrorivers');
+    assert.equal(hrAvail?.available, false);
+    assert.equal(hrAvail?.availabilityKind, 'not_configured');
+  });
+
+  it('procesa FlatGeobuf (.fgb) binario con índice espacial en navegador para HydroRIVERS, HydroLAKES y HydroBASINS sin llamar a Overpass', async () => {
+    const center = { lat: 19.52, lng: -96.92 };
+    const radiusKm = 5;
+
+    // Interceptar fetch global para probar CERO llamadas HTTP / Overpass
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls++;
+      throw new Error('NO debería invocar fetch/Overpass para archivos locales');
+    }) as typeof fetch;
+
+    try {
+      // 1. HydroRIVERS en FlatGeobuf real
+      const hydroRiversFc: GeoJSON.FeatureCollection = {
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            properties: {
+              HYRIV_ID: 70451234,
+              ORD_STRA: 4,
+              DIS_AV_CMS: 18.4,
+              NAME: 'Río Sedeño (HydroRIVERS)',
+            },
+            geometry: {
+              type: 'LineString',
+              coordinates: [
+                [-96.96, 19.52],
+                [-96.92, 19.52],
+                [-96.88, 19.52],
+              ],
+            },
+          },
+          {
+            // Cauce lejano fuera del bbox/círculo (descartado por índice espacial R-Tree)
+            type: 'Feature',
+            properties: { HYRIV_ID: 99999999, ORD_STRA: 2, NAME: 'Río Lejano' },
+            geometry: {
+              type: 'LineString',
+              coordinates: [
+                [-105.0, 25.0],
+                [-104.9, 25.0],
+              ],
+            },
+          },
+        ],
+      };
+
+      const fgbRiversBytes = serializeFgb(hydroRiversFc);
+      const indexedFeatures = await readFlatGeobufFeatures(fgbRiversBytes, {
+        west: -97.0,
+        south: 19.45,
+        east: -96.84,
+        north: 19.59,
+      });
+      assert.equal(indexedFeatures.length, 1, 'Índice espacial FGB debe devolver solo el cauce en el bbox');
+
+      const hrLayer: UserImportedHydroLayer = {
+        fileName: 'hydrorivers_veracruz.fgb',
+        format: 'fgb',
+        featureCount: hydroRiversFc.features.length,
+        bounds: computeFeatureCollectionBounds(hydroRiversFc.features).bounds,
+        geojson: hydroRiversFc,
+        targetSource: 'hydrorivers',
+        rawFgbBytes: fgbRiversBytes,
+      };
+
+      const hrRes = await queryAlternativeHydroSource('hydrorivers', center, radiusKm, {
+        localDataset: hrLayer,
+      });
+      assert.equal(fetchCalls, 0, 'Cero llamadas a Overpass');
+      assert.equal(hrRes.waterwaysStatus, 'success_with_results');
+      assert.equal(hrRes.waterBodiesStatus, 'out_of_coverage');
+      assert.equal(hrRes.waterways.length, 1);
+      assert.equal(hrRes.waterways[0]?.strahlerOrder, 4);
+
+      const hrSummary = await fetchHydroNetworkBySource(center, radiusKm, {
+        sourceMode: 'hydrorivers',
+        sourceDatasets: { hydrorivers: hrLayer },
+      });
+      assert.equal(fetchCalls, 0, 'fetchHydroNetworkBySource en modo hydrorivers no debe llamar a Overpass');
+      assert.equal(hrSummary.waterwaysAvailable, true);
+      assert.equal(hrSummary.waterBodiesAvailable, false);
+      assert.equal(hrSummary.waterBodyCount, null, 'HydroRIVERS no debe reportar 0 cuerpos de agua');
+      assert.ok((hrSummary.totalWaterwayLengthKm ?? 0) > 6 && (hrSummary.totalWaterwayLengthKm ?? 0) < 10);
+
+      // 2. HydroLAKES en FlatGeobuf real con isla (anillo interior)
+      const hydroLakesFc: GeoJSON.FeatureCollection = {
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            properties: {
+              Hylak_id: 12345,
+              Lake_name: 'Laguna El Castillo',
+              Lake_type: 1,
+              Vol_total: 4.2,
+              Depth_avg: 6.5,
+            },
+            geometry: {
+              type: 'Polygon',
+              coordinates: [
+                [
+                  [-96.93, 19.515],
+                  [-96.91, 19.515],
+                  [-96.91, 19.525],
+                  [-96.93, 19.525],
+                  [-96.93, 19.515],
+                ],
+                [
+                  [-96.922, 19.518],
+                  [-96.918, 19.518],
+                  [-96.918, 19.522],
+                  [-96.922, 19.522],
+                  [-96.922, 19.518],
+                ],
+              ],
+            },
+          },
+        ],
+      };
+      const fgbLakesBytes = serializeFgb(hydroLakesFc);
+      const hlLayer: UserImportedHydroLayer = {
+        fileName: 'hydrolakes_mx.fgb',
+        format: 'fgb',
+        featureCount: 1,
+        bounds: computeFeatureCollectionBounds(hydroLakesFc.features).bounds,
+        geojson: hydroLakesFc,
+        targetSource: 'hydrolakes',
+        rawFgbBytes: fgbLakesBytes,
+      };
+      const hlSummary = await fetchHydroNetworkBySource(center, radiusKm, {
+        sourceMode: 'hydrolakes',
+        sourceDatasets: { hydrolakes: hlLayer },
+      });
+      assert.equal(hlSummary.waterBodiesAvailable, true);
+      assert.equal(hlSummary.waterwaysAvailable, false);
+      assert.equal(hlSummary.totalWaterwayLengthKm, null, 'HydroLAKES no debe reportar 0 km de ríos');
+      assert.equal(hlSummary.waterBodyCount, 1);
+      assert.equal(hlSummary.waterBodies[0]?.islandCount, 1);
+      assert.ok((hlSummary.waterBodies[0]?.holesAreaHa ?? 0) > 10);
+
+      // 3. HydroBASINS en FlatGeobuf real
+      const hydroBasinsFc: GeoJSON.FeatureCollection = {
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            properties: {
+              HYBAS_ID: 7080451200,
+              PFAF_ID: 73251408,
+              SUB_AREA: 412.6,
+              UP_AREA: 1250.8,
+            },
+            geometry: {
+              type: 'Polygon',
+              coordinates: [
+                [
+                  [-97.05, 19.42],
+                  [-96.80, 19.42],
+                  [-96.80, 19.62],
+                  [-97.05, 19.62],
+                  [-97.05, 19.42],
+                ],
+              ],
+            },
+          },
+        ],
+      };
+      const fgbBasinsBytes = serializeFgb(hydroBasinsFc);
+      const hbLayer: UserImportedHydroLayer = {
+        fileName: 'hydrobasins_lev08.fgb',
+        format: 'fgb',
+        featureCount: 1,
+        bounds: computeFeatureCollectionBounds(hydroBasinsFc.features).bounds,
+        geojson: hydroBasinsFc,
+        targetSource: 'hydrobasins',
+        rawFgbBytes: fgbBasinsBytes,
+      };
+      const hbSummary = await fetchHydroNetworkBySource(center, radiusKm, {
+        sourceMode: 'hydrobasins',
+        sourceDatasets: { hydrobasins: hbLayer },
+      });
+      assert.equal(hbSummary.queryStatus, 'success_with_results');
+      assert.equal(hbSummary.hydroBasinsMatch?.basinId, '7080451200');
+      assert.equal(hbSummary.hydroBasinsMatch?.pfafId, '73251408');
+      assert.equal(hbSummary.totalWaterwayLengthKm, null);
+      assert.equal(hbSummary.waterBodyCount, null);
+
+      // 4. Punto fuera de cobertura del archivo local -> out_of_coverage (nunca 0)
+      const oocSummary = await fetchHydroNetworkBySource(
+        { lat: 32.5, lng: -116.5 },
+        5,
+        { sourceMode: 'hydrorivers', sourceDatasets: { hydrorivers: hrLayer } }
+      );
+      assert.equal(oocSummary.queryStatus, 'out_of_coverage');
+      assert.equal(oocSummary.totalWaterwayLengthKm, null);
+      assert.equal(oocSummary.waterBodyCount, null);
+      assert.equal(fetchCalls, 0);
+
+      // 5. Fuente no configurada (sin archivo local ni manifiesto) -> not_configured
+      const ncSummary = await fetchHydroNetworkBySource(center, radiusKm, {
+        sourceMode: 'inegi',
+      });
+      assert.equal(ncSummary.queryStatus, 'not_configured');
+      assert.equal(ncSummary.totalWaterwayLengthKm, null);
+      assert.equal(ncSummary.waterBodyCount, null);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('aplica enfriamiento inmediato en HTTP 429/5xx, caché independiente por categoría, reintento selectivo y cancelación', async () => {
+    clearHydrologyCaches();
+    resetOverpassCooldowns();
+
+    assert.equal(OVERPASS_MAX_ATTEMPTS_PER_ENDPOINT, 1);
+    assert.ok(OVERPASS_TOTAL_BUDGET_MS <= 60_000 && OVERPASS_TOTAL_BUDGET_MS >= 30_000);
+    assert.ok(OVERPASS_ENDPOINT_COOLDOWN_MS >= 30_000);
+
+    const coords = { lat: 19.43, lng: -99.13 };
+    const radiusKm = 5;
+
+    let waterwaysFetchCalls = 0;
+    let waterBodiesFetchCalls = 0;
+    let waterwaysShouldSucceed = false;
+
+    const mockFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const bodyStr = decodeURIComponent(String(init?.body ?? ''));
+      const isWaterways = bodyStr.includes('river|stream');
+      if (isWaterways) {
+        waterwaysFetchCalls++;
+        if (!waterwaysShouldSucceed) {
+          return new Response('Too Many Requests', { status: 429 });
+        }
+        return new Response(
+          JSON.stringify({
+            elements: [
+              {
+                type: 'way',
+                id: 501,
+                tags: { waterway: 'river', name: 'Río Magdalena' },
+                geometry: [
+                  { lat: 19.43, lon: -99.14 },
+                  { lat: 19.43, lon: -99.12 },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      waterBodiesFetchCalls++;
+      return new Response(
+        JSON.stringify({
+          elements: [
+            {
+              type: 'way',
+              id: 801,
+              tags: { natural: 'water', water: 'lake', name: 'Lago de Chapultepec' },
+              geometry: [
+                { lat: 19.425, lon: -99.135 },
+                { lat: 19.425, lon: -99.125 },
+                { lat: 19.435, lon: -99.125 },
+                { lat: 19.435, lon: -99.135 },
+                { lat: 19.425, lon: -99.135 },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    try {
+      // Paso 1: Red falla con HTTP 429 en ambos endpoints (máx 1 intento por endpoint = 2 llamadas)
+      // mientras Cuerpos de agua responde OK y queda en caché independiente.
+      const res1 = await fetchHydroNetworkBySource(coords, radiusKm, {
+        sourceMode: 'overpass',
+        bypassCache: true,
+        retryScope: 'both',
+        fetchFn: mockFetch,
+      });
+      assert.equal(res1.queryStatus, 'partial');
+      assert.equal(res1.waterwaysAvailable, false);
+      assert.equal(res1.totalWaterwayLengthKm, null, 'Red fallida jamás debe reportar 0 km');
+      assert.equal(res1.waterBodiesAvailable, true);
+      assert.equal(res1.waterBodyCount, 1);
+      assert.equal(
+        waterwaysFetchCalls,
+        OVERPASS_ENDPOINTS.length,
+        'Debe intentar como máximo 1 vez por endpoint ante HTTP 429 sin martillar el servidor'
+      );
+      assert.ok(
+        getOverpassEndpointCooldownMs(OVERPASS_ENDPOINTS[0]) > 0,
+        'Endpoint con HTTP 429 debe quedar en enfriamiento activo'
+      );
+
+      // Paso 2: Reintento selectivo SOLO de Red Hidrográfica:
+      // resetear enfriamiento para simular paso del cooldown y activar éxito en waterways;
+      // Cuerpos de agua NO debe volver a consultar HTTP (se recupera de su caché independiente).
+      resetOverpassCooldowns();
+      waterwaysShouldSucceed = true;
+      const wbCallsBefore = waterBodiesFetchCalls;
+
+      const res2 = await fetchHydroNetworkBySource(coords, radiusKm, {
+        sourceMode: 'overpass',
+        bypassCache: false,
+        retryScope: 'waterways',
+        existingSummary: res1,
+        fetchFn: mockFetch,
+      });
+      assert.equal(
+        waterBodiesFetchCalls,
+        wbCallsBefore,
+        'Reintentar solo Red Hidrográfica NO debe repetir la consulta HTTP de Cuerpos de Agua'
+      );
+      assert.equal(res2.queryStatus, 'success_with_results');
+      assert.equal(res2.waterwaysAvailable, true);
+      assert.equal(res2.waterBodiesAvailable, true);
+      assert.equal(res2.waterways.length, 1);
+      assert.equal(res2.waterBodies.length, 1);
+
+      // Paso 3: Cancelación explícita vía AbortController -> rechaza AbortError sin emitir ceros
+      const ac = new AbortController();
+      ac.abort();
+      await assert.rejects(
+        () =>
+          fetchHydroNetworkBySource(coords, radiusKm, {
+            sourceMode: 'overpass',
+            bypassCache: true,
+            signal: ac.signal,
+            fetchFn: mockFetch,
+          }),
+        (err: unknown) => (err as { name?: string })?.name === 'AbortError'
+      );
+    } finally {
+      clearHydrologyCaches();
+      resetOverpassCooldowns();
+    }
+  });
+
+  it('activa respaldo automático en modo Automática sin mezclar fuentes y exporta CSV/GeoJSON coherentes', async () => {
+    clearHydrologyCaches();
+    resetOverpassCooldowns();
+
+    const coords = { lat: 19.52, lng: -96.92 };
+    const radiusKm = 5;
+
+    // Overpass falla en Red (503) pero tiene éxito en Cuerpos de agua
+    const mockFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const bodyStr = decodeURIComponent(String(init?.body ?? ''));
+      if (bodyStr.includes('river|stream')) {
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          elements: [
+            {
+              type: 'way',
+              id: 902,
+              tags: { natural: 'water', water: 'reservoir', name: 'Presa OSM' },
+              geometry: [
+                { lat: 19.518, lon: -96.924 },
+                { lat: 19.518, lon: -96.916 },
+                { lat: 19.524, lon: -96.916 },
+                { lat: 19.524, lon: -96.924 },
+                { lat: 19.518, lon: -96.924 },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const hrFc: GeoJSON.FeatureCollection = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { HYRIV_ID: 1001, ORD_STRA: 3, NAME: 'Río Respaldo HydroRIVERS' },
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [-96.95, 19.52],
+              [-96.89, 19.52],
+            ],
+          },
+        },
+      ],
+    };
+    const hrLayer: UserImportedHydroLayer = {
+      fileName: 'hr_local.geojson',
+      format: 'geojson',
+      featureCount: 1,
+      bounds: computeFeatureCollectionBounds(hrFc.features).bounds,
+      geojson: hrFc,
+      targetSource: 'hydrorivers',
+    };
+
+    try {
+      const res = await fetchHydroNetworkBySource(coords, radiusKm, {
+        sourceMode: 'auto',
+        bypassCache: true,
+        sourceDatasets: { hydrorivers: hrLayer },
+        fetchFn: mockFetch,
+      });
+
+      assert.equal(res.queryStatus, 'success_with_results');
+      // Red viene exclusivamente de HydroRIVERS (respaldo automático), Cuerpos exclusivamente de OSM/Overpass
+      assert.equal(res.waterwaysSource?.sourceId, 'hydrorivers');
+      assert.equal(res.waterwaysSource?.fallbackUsed, true);
+      assert.equal(res.waterBodiesSource?.sourceId, 'overpass');
+      assert.equal(res.waterBodiesSource?.fallbackUsed, false);
+      // Nunca mezcla dos fuentes en la misma categoría
+      assert.equal(res.waterways.length, 1);
+      assert.equal(res.waterways[0].sourceId, 'hydrorivers');
+      assert.equal(res.waterBodies.length, 1);
+      assert.equal(res.waterBodies[0].sourceId, 'overpass');
+
+      const emptyDischarge = {
+        status: 'no_data' as const,
+        sourceLabel: 'Copernicus EMS GloFAS v4',
+        queryCoordinates: coords,
+        gridLatitude: null,
+        gridLongitude: null,
+        cellBounds: null,
+        distanceToGridKm: null,
+        bearingToGridCompass: null,
+        latestDate: null,
+        latestDischargeM3s: null,
+        latestMedianM3s: null,
+        latestP25M3s: null,
+        latestP75M3s: null,
+        latestMinM3s: null,
+        latestMaxM3s: null,
+        mean30dM3s: null,
+        max30dM3s: null,
+        forecastMeanM3s: null,
+        forecastMaxM3s: null,
+        validPastDays: 0,
+        totalPastDays: 30,
+        validForecastDays: 0,
+        totalForecastDays: 7,
+        series: [],
+        disclaimer: '',
+        floodRiskDisclaimer: '',
+      };
+
+      // Exportaciones CSV y GeoJSON coherentes con trazabilidad por categoría
+      const csv = buildHydrologyCsvText(coords, 'Xalapa', null, res, emptyDischarge);
+      assert.ok(csv.includes('HydroRIVERS'), 'CSV debe reportar HydroRIVERS en red hidrográfica');
+      assert.ok(csv.includes('OpenStreetMap / Overpass'), 'CSV debe reportar Overpass en cuerpos de agua');
+      assert.ok(csv.includes('Cobertura y escala/resolucion') && csv.includes('Limitaciones metodologicas'));
+      assert.ok(!csv.includes('Cobertura de estadísticas (100%)'), 'No debe incluir frase ambigua de 100%');
+
+      const gj = buildHydrologyGeoJson(coords, null, res, emptyDischarge);
+      const siteFeature = gj.features[0];
+      assert.ok(
+        String(siteFeature.properties?.red_hidrografica_fuente).includes('HydroRIVERS') &&
+          String(siteFeature.properties?.red_hidrografica_fuente).includes('hr_local.geojson'),
+        'GeoJSON debe incluir HydroRIVERS y el nombre del archivo local cargado'
+      );
+      assert.equal(siteFeature.properties?.cuerpos_agua_fuente, 'OpenStreetMap / Overpass');
+      assert.ok(typeof siteFeature.properties?.red_hidrografica_limitaciones === 'string');
+      assert.ok(typeof siteFeature.properties?.red_hidrografica_escala === 'string');
+    } finally {
+      clearHydrologyCaches();
+      resetOverpassCooldowns();
+    }
+  });
+});
+
+
 

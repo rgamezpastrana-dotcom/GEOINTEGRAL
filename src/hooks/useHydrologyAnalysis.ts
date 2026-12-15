@@ -8,15 +8,16 @@ import type {
   HydroOverlayConfig,
   HydroWmsLayerId,
   HydrologyAnalysisState,
+  UserHydroLayerCategory,
+  UserHydroVectorLayersMap,
 } from '../types/hydrology';
 import {
   fetchGlofasRiverDischarge,
-  fetchLocalHydroNetwork,
   findConaguaBasinAtPoint,
   loadConaguaBasinsDataset,
-  OverpassFetchError,
   parseUserHydroVectorFile,
 } from '../utils/hydrology/hydrologyService';
+import { DEFAULT_STATIC_MANIFEST_ENTRIES } from '../utils/hydrology/hydroSourcesRegistry';
 import { MAIN_MAP_CONTAINER_ID } from './useReliefAnalysis';
 
 const INITIAL_DISCHARGE: GlofasDischargeData = {
@@ -51,12 +52,19 @@ const INITIAL_DISCHARGE: GlofasDischargeData = {
 
 const INITIAL_OVERLAY: HydroOverlayConfig = {
   showBasinPolygon: true,
-  showOsmWaterways: true,
-  showOsmWaterBodies: true,
-  showSearchRadius: true,
+  showOsmWaterways: false,
+  showOsmWaterBodies: false,
+  showSearchRadius: false,
   showGlofasCell: true,
   activeWmsLayers: [],
   wmsOpacity: 0.68,
+};
+
+const INITIAL_USER_LAYER_VISIBILITY: Record<UserHydroLayerCategory, boolean> = {
+  basins: true,
+  subbasins: true,
+  waterways: true,
+  waterBodies: true,
 };
 
 export function useHydrologyAnalysis(
@@ -65,6 +73,7 @@ export function useHydrologyAnalysis(
 ) {
   const [state, setState] = useState<HydrologyAnalysisState>({
     referenceYear: 2023,
+    hydroSourceMode: 'user_vectors',
     basinStatus: 'idle',
     basinMatch: null,
     basinError: null,
@@ -73,48 +82,57 @@ export function useHydrologyAnalysis(
     networkData: null,
     networkError: null,
     networkDiagnostics: null,
+    retryingCategory: null,
     searchRadiusKm: 8,
     dischargeData: INITIAL_DISCHARGE,
     overlayConfig: INITIAL_OVERLAY,
+    userVectorLayers: {},
+    userVectorLayerVisibility: INITIAL_USER_LAYER_VISIBILITY,
     importedLayer: null,
+    sourceDatasets: {},
+    manifestEntries: DEFAULT_STATIC_MANIFEST_ENTRIES,
     importError: null,
   });
 
   const [fitBoundsRequest, setFitBoundsRequest] = useState<MapFitBoundsRequest | null>(null);
   const fitReqCounterRef = useRef<number>(10_000);
-  const lastQueriedKeyRef = useRef<string>('');
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const requestSeqRef = useRef<number>(0);
+  const lastBasinGlofasKeyRef = useRef<string>('');
+  const mainAbortControllerRef = useRef<AbortController | null>(null);
+  const mainRequestSeqRef = useRef<number>(0);
+
   const datasetRef = useRef<ConaguaBasinsDataset | null>(null);
   const referenceYearRef = useRef<ConaguaReferenceYear>(2023);
+  const coordinatesRef = useRef<Coordinates>(coordinates);
+  const userVectorLayersRef = useRef<UserHydroVectorLayersMap>({});
 
-  const runHydrologyQuery = useCallback(
-    async (
-      coords: Coordinates,
-      radiusKm: number,
-      refYear: ConaguaReferenceYear,
-      forceRefresh = false
-    ) => {
-      const key = `${coords.lat.toFixed(5)},${coords.lng.toFixed(5)}|r=${radiusKm}`;
-      if (!forceRefresh && lastQueriedKeyRef.current === key) return;
-      lastQueriedKeyRef.current = key;
+  coordinatesRef.current = coordinates;
+  userVectorLayersRef.current = state.userVectorLayers;
 
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
+  // Abortar consultas pendientes al cambiar de módulo
+  useEffect(() => {
+    if (!isActiveModule) {
+      mainAbortControllerRef.current?.abort();
+    }
+  }, [isActiveModule]);
+
+  const runBasinAndGlofasQuery = useCallback(
+    async (coords: Coordinates, refYear: ConaguaReferenceYear, forceRefresh = false) => {
+      const key = `${coords.lat.toFixed(5)},${coords.lng.toFixed(5)}`;
+      if (!forceRefresh && lastBasinGlofasKeyRef.current === key) return;
+      lastBasinGlofasKeyRef.current = key;
+
+      if (mainAbortControllerRef.current) {
+        mainAbortControllerRef.current.abort();
       }
       const ac = new AbortController();
-      abortControllerRef.current = ac;
-      const reqId = ++requestSeqRef.current;
+      mainAbortControllerRef.current = ac;
+      const reqId = ++mainRequestSeqRef.current;
 
       setState((prev) => ({
         ...prev,
         basinStatus: 'loading',
         basinMatch: null,
         basinError: null,
-        networkStatus: 'loading',
-        networkData: null,
-        networkError: null,
-        networkDiagnostics: null,
         dischargeData: { ...INITIAL_DISCHARGE, status: 'loading', queryCoordinates: coords },
       }));
 
@@ -122,7 +140,7 @@ export function useHydrologyAnalysis(
       try {
         const dataset = await loadConaguaBasinsDataset();
         datasetRef.current = dataset;
-        if (ac.signal.aborted || requestSeqRef.current !== reqId) return;
+        if (ac.signal.aborted || mainRequestSeqRef.current !== reqId) return;
         const match = findConaguaBasinAtPoint(coords, dataset, refYear);
         const availableYears = (dataset.availableYears || [2023, 2020]).filter(
           (y): y is ConaguaReferenceYear => y === 2023 || y === 2020
@@ -142,7 +160,7 @@ export function useHydrologyAnalysis(
           },
         }));
       } catch (err) {
-        if (ac.signal.aborted || requestSeqRef.current !== reqId) return;
+        if (ac.signal.aborted || mainRequestSeqRef.current !== reqId) return;
         setState((prev) => ({
           ...prev,
           basinStatus: 'error',
@@ -154,108 +172,28 @@ export function useHydrologyAnalysis(
         }));
       }
 
-      // 2. Consultas abiertas en paralelo con verificación estricta de requestSeqRef (evita datos de consultas previas)
-      const networkPromise = fetchLocalHydroNetwork(coords, radiusKm, ac.signal, forceRefresh)
-        .then((networkData) => {
-          if (ac.signal.aborted || requestSeqRef.current !== reqId) return;
-          setState((prev) => ({
-            ...prev,
-            networkStatus: networkData.queryStatus,
-            networkData,
-            networkDiagnostics: networkData.diagnostics,
-            networkError:
-              networkData.queryStatus === 'partial' && networkData.diagnostics.errors.length > 0
-                ? networkData.diagnostics.errors.join(' | ')
-                : null,
-          }));
-        })
-        .catch((err) => {
-          if (ac.signal.aborted || requestSeqRef.current !== reqId) return;
-          if (err instanceof OverpassFetchError) {
-            setState((prev) => ({
-              ...prev,
-              networkStatus: err.status,
-              networkData: null,
-              networkDiagnostics: err.diagnostics,
-              networkError: err.message,
-            }));
-            return;
-          }
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'No se pudo consultar la red hidrográfica local en Overpass API.';
-          const fallbackUpdatedAt = new Date().toLocaleString('es-MX', {
-            dateStyle: 'medium',
-            timeStyle: 'medium',
-          });
-          setState((prev) => ({
-            ...prev,
-            networkStatus: 'connection_error',
-            networkData: null,
-            networkError: msg,
-            networkDiagnostics: {
-              status: 'connection_error',
-              serverUsed: 'Ninguno',
-              serversTried: [],
-              queryCoordinates: coords,
-              searchRadiusKm: radiusKm,
-              totalResponseTimeMs: 0,
-              rawElementsReceived: 0,
-              processedGeometriesCount: 0,
-              waterwaysQuery: {
-                scope: 'waterways',
-                status: 'error',
-                endpointUsed: null,
-                responseTimeMs: 0,
-                elementsReceived: 0,
-                processedGeometries: 0,
-                attempts: 1,
-                errorCategory: 'cors_or_network',
-                errorMessage: msg,
-              },
-              waterBodiesQuery: {
-                scope: 'waterBodies',
-                status: 'error',
-                endpointUsed: null,
-                responseTimeMs: 0,
-                elementsReceived: 0,
-                processedGeometries: 0,
-                attempts: 1,
-                errorCategory: 'cors_or_network',
-                errorMessage: msg,
-              },
-              errors: [msg],
-              updatedAt: fallbackUpdatedAt,
-              fromCache: false,
-            },
-          }));
-        });
-
-      const dischargePromise = fetchGlofasRiverDischarge(coords, ac.signal, forceRefresh)
-        .then((dischargeData) => {
-          if (ac.signal.aborted || requestSeqRef.current !== reqId) return;
-          setState((prev) => ({
-            ...prev,
-            dischargeData,
-          }));
-        })
-        .catch(() => {
-          // AbortError esperado al cambiar coordenadas rápidamente
-        });
-
-      await Promise.allSettled([networkPromise, dischargePromise]);
+      // 2. Caudal modelado GloFAS v4
+      try {
+        const dischargeData = await fetchGlofasRiverDischarge(coords, ac.signal, forceRefresh);
+        if (ac.signal.aborted || mainRequestSeqRef.current !== reqId) return;
+        setState((prev) => ({
+          ...prev,
+          dischargeData,
+        }));
+      } catch {
+        // AbortError esperado al cambiar coordenadas
+      }
     },
     []
   );
 
-  // Ejecutar análisis hidrológico cuando el módulo está activo o cambian coordenadas / radio
+  // Ejecutar análisis CONAGUA y GloFAS v4 cuando el módulo está activo o cambian coordenadas
   useEffect(() => {
     if (!isActiveModule) return;
-    void runHydrologyQuery(coordinates, state.searchRadiusKm, referenceYearRef.current, false);
-  }, [isActiveModule, coordinates.lat, coordinates.lng, state.searchRadiusKm, runHydrologyQuery]);
+    void runBasinAndGlofasQuery(coordinates, referenceYearRef.current, false);
+  }, [isActiveModule, coordinates.lat, coordinates.lng, runBasinAndGlofasQuery]);
 
-  // Cambiar año de referencia (DOF 2023 vs DOF 2020) instantáneamente sin repetir consultas de red
+  // Cambiar año de referencia (DOF 2023 vs DOF 2020) instantáneamente
   const setReferenceYear = useCallback(
     (year: ConaguaReferenceYear) => {
       referenceYearRef.current = year;
@@ -277,17 +215,14 @@ export function useHydrologyAnalysis(
 
   useEffect(() => {
     return () => {
-      abortControllerRef.current?.abort();
+      mainAbortControllerRef.current?.abort();
     };
   }, []);
 
-  const setSearchRadiusKm = useCallback((radiusKm: number) => {
-    setState((prev) => ({ ...prev, searchRadiusKm: radiusKm }));
-  }, []);
-
   const refreshAnalysis = useCallback(() => {
-    void runHydrologyQuery(coordinates, state.searchRadiusKm, referenceYearRef.current, true);
-  }, [coordinates, state.searchRadiusKm, runHydrologyQuery]);
+    lastBasinGlofasKeyRef.current = '';
+    void runBasinAndGlofasQuery(coordinatesRef.current, referenceYearRef.current, true);
+  }, [runBasinAndGlofasQuery]);
 
   const toggleWmsLayer = useCallback((layerId: HydroWmsLayerId) => {
     setState((prev) => {
@@ -342,17 +277,28 @@ export function useHydrologyAnalysis(
     requestFitToBounds(state.basinMatch.bounds, 'manual-fit');
   }, [state.basinMatch, requestFitToBounds]);
 
-  const handleImportHydroVector = useCallback(
-    async (file: File) => {
+  // Subir archivo vectorial propio del usuario (Cuencas, Subcuencas, Red hídrica o Cuerpos de agua)
+  const handleImportUserVectorLayer = useCallback(
+    async (category: UserHydroLayerCategory, file: File) => {
       setState((prev) => ({ ...prev, importError: null }));
       try {
-        const imported = await parseUserHydroVectorFile(file);
+        const imported = await parseUserHydroVectorFile(file, 'user_vectors');
+        const categorizedLayer = { ...imported, category };
+
         setState((prev) => ({
           ...prev,
-          importedLayer: imported,
+          userVectorLayers: {
+            ...prev.userVectorLayers,
+            [category]: categorizedLayer,
+          },
+          userVectorLayerVisibility: {
+            ...prev.userVectorLayerVisibility,
+            [category]: true,
+          },
+          importedLayer: categorizedLayer,
           importError: null,
         }));
-        requestFitToBounds(imported.bounds, 'vector-import');
+        requestFitToBounds(categorizedLayer.bounds, 'vector-import');
       } catch (err) {
         setState((prev) => ({
           ...prev,
@@ -364,20 +310,73 @@ export function useHydrologyAnalysis(
     [requestFitToBounds]
   );
 
-  const handleClearImportedLayer = useCallback(() => {
-    setState((prev) => ({ ...prev, importedLayer: null, importError: null }));
+  const handleToggleUserLayerVisibility = useCallback(
+    (category: UserHydroLayerCategory, visible: boolean) => {
+      setState((prev) => ({
+        ...prev,
+        userVectorLayerVisibility: {
+          ...prev.userVectorLayerVisibility,
+          [category]: visible,
+        },
+      }));
+    },
+    []
+  );
+
+  const handleFitToUserLayer = useCallback(
+    (category: UserHydroLayerCategory) => {
+      const layer = userVectorLayersRef.current[category];
+      if (!layer) return;
+      setState((prev) => ({
+        ...prev,
+        userVectorLayerVisibility: {
+          ...prev.userVectorLayerVisibility,
+          [category]: true,
+        },
+      }));
+      requestFitToBounds(layer.bounds, 'manual-fit');
+    },
+    [requestFitToBounds]
+  );
+
+  const handleClearUserVectorLayer = useCallback((category: UserHydroLayerCategory) => {
+    setState((prev) => {
+      const nextLayers = { ...prev.userVectorLayers };
+      delete nextLayers[category];
+      const remaining = Object.values(nextLayers).filter(Boolean);
+      return {
+        ...prev,
+        userVectorLayers: nextLayers,
+        importedLayer:
+          prev.importedLayer?.category === category
+            ? (remaining[remaining.length - 1] ?? null)
+            : prev.importedLayer,
+        importError: null,
+      };
+    });
+  }, []);
+
+  const handleClearAllUserVectorLayers = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      userVectorLayers: {},
+      importedLayer: null,
+      importError: null,
+    }));
   }, []);
 
   return {
     state,
     fitBoundsRequest,
     setReferenceYear,
-    setSearchRadiusKm,
     refreshAnalysis,
     toggleWmsLayer,
     updateOverlayConfig,
     handleFitToBasin,
-    handleImportHydroVector,
-    handleClearImportedLayer,
+    handleImportUserVectorLayer,
+    handleToggleUserLayerVisibility,
+    handleFitToUserLayer,
+    handleClearUserVectorLayer,
+    handleClearAllUserVectorLayers,
   };
 }

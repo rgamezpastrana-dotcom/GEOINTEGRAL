@@ -21,9 +21,9 @@ export const APP_MODULES: readonly AppModuleDefinition[] = [
   },
   {
     id: 'climate',
-    label: 'Módulo Climatológico',
+    label: 'Análisis Climatológico y Bioclimático',
     shortLabel: 'Climatología',
-    description: 'Clasificación Köppen-Enriqueta García, comparación con estación de referencia y climograma',
+    description: 'Köppen-Geiger, Enriqueta García, diagramas ombrotérmicos, aridez (De Martonne, Lang, UNEP) y balance hídrico climático',
   },
   {
     id: 'relief',

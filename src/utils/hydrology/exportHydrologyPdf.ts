@@ -6,9 +6,12 @@ import type {
   GlofasDischargeData,
   HydroOverlayConfig,
   LocalHydroNetworkSummary,
+  UserHydroLayerCategory,
+  UserHydroVectorLayersMap,
   UserImportedHydroLayer,
 } from '../../types/hydrology';
 import type { MapViewportSnapshot } from '../exportMapPng';
+import { getCategoryStatusLabel, HYDRO_SOURCE_CATALOG } from './hydroSourcesRegistry';
 import { renderHydrologyMapCanvas } from './exportHydrologyMap';
 
 interface ExportHydrologyPdfParams {
@@ -19,6 +22,8 @@ interface ExportHydrologyPdfParams {
   discharge: GlofasDischargeData;
   overlayConfig: HydroOverlayConfig;
   importedLayer: UserImportedHydroLayer | null;
+  userVectorLayers?: UserHydroVectorLayersMap;
+  userVectorLayerVisibility?: Record<UserHydroLayerCategory, boolean>;
   activeBasemap: OpenBasemapId;
   viewport: MapViewportSnapshot;
 }
@@ -75,7 +80,6 @@ function renderDischargeChartDataUrl(discharge: GlofasDischargeData): string | n
   const xFor = (idx: number) => pad.left + (idx / (series.length - 1)) * plotW;
   const yFor = (val: number) => pad.top + plotH - (val / maxVal) * plotH;
 
-  // Forecast shading
   const firstForecastIdx = series.findIndex((p) => p.isForecast);
   if (firstForecastIdx >= 0) {
     const fx = xFor(firstForecastIdx);
@@ -94,7 +98,6 @@ function renderDischargeChartDataUrl(discharge: GlofasDischargeData): string | n
     ctx.fillText('Pronóstico modelado', fx + 8, pad.top + 18);
   }
 
-  // Banda de incertidumbre P25 - P75
   const bandPts = series
     .map((p, idx) => ({ idx, p25: p.p25M3s, p75: p.p75M3s }))
     .filter((b) => b.p25 !== null && b.p75 !== null);
@@ -115,7 +118,6 @@ function renderDischargeChartDataUrl(discharge: GlofasDischargeData): string | n
     ctx.fill();
   }
 
-  // Línea principal
   ctx.beginPath();
   let started = false;
   series.forEach((pt, idx) => {
@@ -133,7 +135,6 @@ function renderDischargeChartDataUrl(discharge: GlofasDischargeData): string | n
   ctx.lineWidth = 3;
   ctx.stroke();
 
-  // Etiquetas eje X
   ctx.fillStyle = '#475569';
   ctx.font = '13px monospace';
   ctx.textAlign = 'center';
@@ -163,6 +164,8 @@ export async function exportHydrologyPdf({
   discharge,
   overlayConfig,
   importedLayer,
+  userVectorLayers,
+  userVectorLayerVisibility,
   activeBasemap,
   viewport,
 }: ExportHydrologyPdfParams): Promise<{ wmsCorsNotice: string | null }> {
@@ -172,6 +175,31 @@ export async function exportHydrologyPdf({
   const margin = 14;
   const contentWidth = pageWidth - margin * 2;
   const localityName = report?.localityName || 'Sitio Territorial';
+  const selectedSourceLabel = network?.selectedSourceMode
+    ? HYDRO_SOURCE_CATALOG[network.selectedSourceMode].label
+    : 'Archivos vectoriales del usuario';
+  const wwSourceLabel = network?.waterwaysSource?.sourceLabel ?? 'No disponible';
+  const wbSourceLabel = network?.waterBodiesSource?.sourceLabel ?? 'No disponible';
+
+  const userLayerEntries: Array<{ label: string; layer: UserImportedHydroLayer; visible: boolean }> = [];
+  if (userVectorLayers) {
+    const defs: Array<{ key: UserHydroLayerCategory; label: string }> = [
+      { key: 'basins', label: 'Cuencas' },
+      { key: 'subbasins', label: 'Subcuencas' },
+      { key: 'waterways', label: 'Red hídrica' },
+      { key: 'waterBodies', label: 'Cuerpos de agua' },
+    ];
+    for (const d of defs) {
+      const l = userVectorLayers[d.key];
+      if (l) {
+        userLayerEntries.push({
+          label: d.label,
+          layer: l,
+          visible: userVectorLayerVisibility ? userVectorLayerVisibility[d.key] !== false : true,
+        });
+      }
+    }
+  }
 
   // Encabezado
   doc.setFillColor(12, 74, 110);
@@ -187,10 +215,10 @@ export async function exportHydrologyPdf({
     margin,
     18.5
   );
-  doc.setFontSize(7.8);
+  doc.setFontSize(7.6);
   doc.setTextColor(186, 230, 253);
   doc.text(
-    `CONAGUA DOF ${basinMatch?.selectedYear ?? 2023} (y ref. histórica 2020) • Red OSM Recortada • Cuerpos de Agua (Islas Excluidas) • GloFAS v4`,
+    `CONAGUA DOF ${basinMatch?.selectedYear ?? 2023} • Capas vectoriales del usuario (${userLayerEntries.length}) • GloFAS v4`.slice(0, 125),
     margin,
     24
   );
@@ -210,6 +238,8 @@ export async function exportHydrologyPdf({
       discharge,
       overlayConfig,
       importedLayer,
+      userVectorLayers,
+      userVectorLayerVisibility,
       width: 2100,
       height: 1400,
     });
@@ -295,76 +325,129 @@ export async function exportHydrologyPdf({
 
   y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
 
-  // 3. Red Hidrográfica Recortada y Cuerpos de Agua (coherente con CSV y GeoJSON)
-  if (y > pageHeight - 58) {
-    doc.addPage();
-    y = 18;
-  }
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text('2. Red Hidrográfica Recortada al Área de Estudio y Cuerpos de Agua (OSM)', margin, y);
-  y += 2.5;
-
+  // 3. Red Hidrográfica / Capas Vectoriales del Usuario
   if (network) {
+    if (y > pageHeight - 65) {
+      doc.addPage();
+      y = 18;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      `2. Red Hidrográfica Recortada y Cuerpos de Agua — Fuente: ${selectedSourceLabel}`,
+      margin,
+      y
+    );
+    y += 2.5;
+    const wwStatus = network.waterwaysStatus ?? (network.waterwaysAvailable ? 'success_with_results' : 'failed');
+    const wbStatus = network.waterBodiesStatus ?? (network.waterBodiesAvailable ? 'success_with_results' : 'failed');
+
+    // Tabla de estado, procedencia, escala, cobertura y limitaciones por categoría (sin mezclar fuentes)
     autoTable(doc, {
       startY: y,
       margin: { left: margin, right: margin },
-      head: [['Indicador (100% estadísticas, coherente con CSV/GeoJSON)', 'Valor', 'Indicador', 'Valor']],
+      head: [['Categoría', 'Estado de consulta', 'Fuente efectiva / Fecha', 'Escala, cobertura y limitaciones']],
+      body: [
+        [
+          'Red hidrográfica (corrientes)',
+          getCategoryStatusLabel(wwStatus),
+          `${wwSourceLabel} (${network.queriedAt})${network.waterwaysSource?.fallbackUsed ? ' [Respaldo auto]' : ''}`,
+          `${network.waterwaysSource?.scaleOrResolution ?? 'N/D'} · ${network.waterwaysSource?.limitations ?? ''}`,
+        ],
+        [
+          'Cuerpos de agua y presas',
+          getCategoryStatusLabel(wbStatus),
+          `${wbSourceLabel} (${network.queriedAt})${network.waterBodiesSource?.fallbackUsed ? ' [Respaldo auto]' : ''}`,
+          `${network.waterBodiesSource?.scaleOrResolution ?? 'N/D'} · ${network.waterBodiesSource?.limitations ?? ''}`,
+        ],
+      ],
+      theme: 'grid',
+      headStyles: { fillColor: [15, 23, 42], fontSize: 7.4, textColor: 255 },
+      bodyStyles: { fontSize: 7.0, textColor: [30, 41, 59] },
+      columnStyles: { 0: { fontStyle: 'bold', cellWidth: 32 }, 1: { cellWidth: 30 }, 2: { cellWidth: 42 } },
+    });
+    y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 4;
+
+    autoTable(doc, {
+      startY: y,
+      margin: { left: margin, right: margin },
+      head: [['Indicador (Estado y alcance por categoría)', 'Valor', 'Indicador', 'Valor']],
       body: [
         [
           'Área del círculo de estudio',
           `r = ${network.radiusKm} km (${network.searchAreaKm2.toFixed(2)} km²)`,
-          'Segmentos OSM / Corrientes identificadas',
+          'Segmentos / Corrientes identificadas',
           network.waterwaysAvailable
             ? `${network.waterwaySegmentsCount} seg. / ${network.identifiedWaterwaysCount} corr. (${network.distinctNamedStreamsCount} con nombre)`
-            : 'N/D (error en subconsulta)',
+            : `N/D (${getCategoryStatusLabel(wwStatus)})`,
         ],
         [
           'Longitud recortada dentro del círculo',
           network.totalWaterwayLengthKm !== null
             ? `${network.totalWaterwayLengthKm.toFixed(3)} km (sin recorte: ${(network.totalUnclippedWayLengthKm ?? 0).toFixed(2)} km)`
-            : 'N/D (error en subconsulta)',
-          'Densidad de red cartografiada OSM',
+            : `N/D (${getCategoryStatusLabel(wwStatus)})`,
+          'Densidad de red cartografiada',
           network.estimatedDrainageDensityKmPerKm2 !== null
-            ? `${network.estimatedDrainageDensityKmPerKm2.toFixed(3)} km/km² (no exhaustiva vs. SIATL/MDE)`
-            : 'N/D (error en subconsulta)',
+            ? `${network.estimatedDrainageDensityKmPerKm2.toFixed(3)} km/km² (${wwSourceLabel})`
+            : `N/D (${getCategoryStatusLabel(wwStatus)})`,
         ],
         [
           'Cuerpos de agua (recup. / mapa / exp.)',
           network.waterBodiesAvailable
             ? `${network.retrievedWaterBodiesCount} / ${network.displayedWaterBodiesCount} / ${network.exportedWaterBodiesCount}`
-            : 'N/D (error en subconsulta)',
+            : `N/D (${getCategoryStatusLabel(wbStatus)})`,
           'Cauce más cercano (punto-segmento)',
           !network.waterwaysAvailable
-            ? 'N/D (error)'
+            ? `N/D (${getCategoryStatusLabel(wwStatus)})`
             : network.nearestWaterway
               ? `${network.nearestWaterway.name} (${network.nearestWaterway.distanceKm.toFixed(3)} km)`
-              : 'Ninguno',
+              : 'Ninguno en radio',
         ],
       ],
       theme: 'grid',
-      headStyles: { fillColor: [14, 116, 144], fontSize: 7.8 },
-      bodyStyles: { fontSize: 7.4 },
+      headStyles: { fillColor: [14, 116, 144], fontSize: 7.6 },
+      bodyStyles: { fontSize: 7.2 },
     });
     y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 5;
+
+    if (network.hydroBasinsMatch) {
+      const hb = network.hydroBasinsMatch;
+      autoTable(doc, {
+        startY: y,
+        margin: { left: margin, right: margin },
+        head: [['Cuenca en fuente alternativa', 'ID / PFAF_ID', 'Área subcuenca', 'Área acumulada']],
+        body: [
+          [
+            `${hb.name} (${hb.sourceLabel})`,
+            `${hb.basinId}${hb.pfafId ? ` / PFAF ${hb.pfafId}` : ''}`,
+            hb.subAreaKm2 !== null ? `${hb.subAreaKm2.toLocaleString('es-MX')} km²` : 'N/D',
+            hb.upAreaKm2 !== null ? `${hb.upAreaKm2.toLocaleString('es-MX')} km²` : 'N/D',
+          ],
+        ],
+        theme: 'grid',
+        headStyles: { fillColor: [79, 70, 229], fontSize: 7.5 },
+        bodyStyles: { fontSize: 7.2 },
+      });
+      y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 5;
+    }
 
     if (network.waterways.length > 0) {
       autoTable(doc, {
         startY: y,
         margin: { left: margin, right: margin },
-        head: [['Corriente / Cauce', 'Tipo', 'Long. en círculo (km)', 'Long. OSM (km)', 'Dist. mín. (km)', 'Rumbo']],
+        head: [['Corriente / Cauce', 'Tipo', 'Long. en círculo (km)', 'Long. total (km)', 'Dist. mín. (km)', 'Fuente']],
         body: network.waterways.slice(0, 22).map((w) => [
           w.name,
           w.kindLabel,
           w.lengthInsideCircleKm.toFixed(3),
           w.totalOsmWayLengthKm.toFixed(2),
           w.distanceKm.toFixed(3),
-          w.bearingCompass,
+          w.source,
         ]),
         theme: 'striped',
-        headStyles: { fillColor: [2, 132, 199], fontSize: 7.4 },
-        bodyStyles: { fontSize: 7.1 },
+        headStyles: { fillColor: [2, 132, 199], fontSize: 7.2 },
+        bodyStyles: { fontSize: 6.9 },
       });
       y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 5;
     }
@@ -373,7 +456,7 @@ export async function exportHydrologyPdf({
       autoTable(doc, {
         startY: y,
         margin: { left: margin, right: margin },
-        head: [['Cuerpo de Agua / Presa', 'Categoría', 'Geometría', 'Área neta (ha)', 'Islas (ha)', 'Dist. perím. / centro (km)']],
+        head: [['Cuerpo de Agua / Presa', 'Categoría', 'Geometría', 'Área neta (ha)', 'Islas (ha)', 'Dist. perím. / centro (km)', 'Fuente']],
         body: network.waterBodies.slice(0, 18).map((wb) => [
           wb.name,
           wb.kindLabel,
@@ -381,13 +464,41 @@ export async function exportHydrologyPdf({
           wb.areaHa !== null ? wb.areaHa.toLocaleString('es-MX') : 'N/D',
           wb.holesAreaHa > 0 ? `-${wb.holesAreaHa.toFixed(2)}` : '0',
           `${wb.distanceToPerimeterKm.toFixed(3)} / ${wb.distanceToCenterKm.toFixed(3)}`,
+          wb.source,
         ]),
         theme: 'striped',
-        headStyles: { fillColor: [15, 118, 110], fontSize: 7.4 },
-        bodyStyles: { fontSize: 7.1 },
+        headStyles: { fillColor: [15, 118, 110], fontSize: 7.2 },
+        bodyStyles: { fontSize: 6.9 },
       });
       y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
     }
+  } else if (userLayerEntries.length > 0) {
+    if (y > pageHeight - 55) {
+      doc.addPage();
+      y = 18;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('2. Capas Vectoriales Hidrológicas Subidas por el Usuario', margin, y);
+    y += 2.5;
+    autoTable(doc, {
+      startY: y,
+      margin: { left: margin, right: margin },
+      head: [['Categoría', 'Archivo', 'Formato', 'Elementos', 'Estado en mapa', 'Extensión WGS84']],
+      body: userLayerEntries.map((item) => [
+        item.label,
+        item.layer.fileName,
+        item.layer.format.toUpperCase(),
+        item.layer.featureCount.toLocaleString('es-MX'),
+        item.visible ? 'Visible' : 'Oculta',
+        `${item.layer.bounds.south.toFixed(3)}°..${item.layer.bounds.north.toFixed(3)}° N, ${item.layer.bounds.west.toFixed(3)}°..${item.layer.bounds.east.toFixed(3)}° E`,
+      ]),
+      theme: 'grid',
+      headStyles: { fillColor: [79, 70, 229], fontSize: 7.4, textColor: 255 },
+      bodyStyles: { fontSize: 7.1, textColor: [30, 41, 59] },
+    });
+    y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
   }
 
   // 4. Caudales Modelados GloFAS v4
@@ -418,24 +529,29 @@ export async function exportHydrologyPdf({
   }
 
   // 5. Fuentes y limitaciones
-  if (y > pageHeight - 36) {
+  if (y > pageHeight - 44) {
     doc.addPage();
     y = 18;
   }
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.setTextColor(15, 23, 42);
-  doc.text('Fuentes Oficiales y Alcance Metodológico', margin, y);
+  doc.text('Fuentes Oficiales, Escalas y Limitaciones Metodológicas', margin, y);
   y += 4;
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.3);
+  doc.setFontSize(7.2);
   doc.setTextColor(71, 85, 105);
-  const notes = [
-    '• Disponibilidad oficial CONAGUA: Acuerdo DOF 28/12/2023 (código 5712948, 757/757 cuencas, NOM-011-CONAGUA-2015) y referencia histórica DOF 21/09/2020 (vía CONAFOR SNIGF IDEFOR geonode:cuencas_disp2020_ll).',
-    '• Topología: 757 cuencas validadas con 0 geometrías inválidas (simplificación preservando topología ~0.0055° / ~610 m, RFC 7946). Uso regional/exploratorio; para ingeniería o deslinde legal usar cartografía oficial sin generalizar.',
-    '• Red y cuerpos de agua: OpenStreetMap Overpass API con recorte analítico exacto al círculo de análisis, distancias punto-segmento y reconstrucción multipolígono con resta de islas.',
-    '• Restricción de portales directos CONAGUA (sigagis/sina/sinav30): bloqueados para navegador estático por WAF Imperva Incapsula y ausencia de CORS (presas SINA en tiempo real y estaciones BANDAS no consultables sin servidor proxy).',
-  ];
+  const notes = network
+    ? [
+        '• Disponibilidad oficial CONAGUA: Acuerdo DOF 28/12/2023 (código 5712948, 757/757 cuencas, NOM-011-CONAGUA-2015) y referencia histórica DOF 21/09/2020 (vía CONAFOR SNIGF IDEFOR). Topología validada (0/757 inválidas, tol. ~610 m, uso regional/exploratorio).',
+        `• Red hidrográfica (${wwSourceLabel}) y Cuerpos de agua (${wbSourceLabel}): recorte analítico exacto al círculo de estudio, distancias punto-segmento y resta de islas. Nunca se mezclan ni suman redes de fuentes distintas en la misma categoría.`,
+        '• Rigor de estados: se distinguen explícitamente consultas exitosas con datos, vacías en el radio, fallidas, canceladas, fuera de cobertura y no configuradas; nunca se reportan ceros ante falta de información.',
+      ]
+    : [
+        '• Disponibilidad oficial CONAGUA: Acuerdo DOF 28/12/2023 (código 5712948, 757/757 cuencas, NOM-011-CONAGUA-2015) y referencia histórica DOF 21/09/2020 (vía CONAFOR SNIGF IDEFOR). Topología validada (0/757 inválidas, tol. ~610 m, uso regional/exploratorio).',
+        '• Capas vectoriales del usuario: procesamiento local en navegador de archivos GeoJSON, KML y FlatGeobuf (.fgb) para cuencas, subcuencas, red hídrica y cuerpos de agua en coordenadas WGS84.',
+        '• Caudal fluvial modelado: Copernicus EMS GloFAS v4 (malla ~0.05° / ~5 km) vía Open-Meteo Flood API; dato modelado con banda intercuartil P25–P75, no sustituye estaciones hidrométricas CONAGUA (BANDAS).',
+      ];
   for (const line of notes) {
     const split = doc.splitTextToSize(line, contentWidth);
     doc.text(split, margin, y);

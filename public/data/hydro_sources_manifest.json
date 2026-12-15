@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "generatedNote": "Manifiesto estático compatible con GitHub Pages para fuentes hidrográficas regionalizadas (FlatGeobuf .fgb con índice espacial R-Tree o GeoJSON). Ninguna fuente se declara configurada hasta que sus archivos reales estén alojados en public/data/ y registrados en este archivo.",
+  "sources": [
+    {
+      "sourceId": "hydrorivers",
+      "configured": false,
+      "version": "HydroRIVERS v1.0 (HydroSHEDS)",
+      "scaleOrResolution": "15 segundos de arco (~500 m en ecuador); red fluvial derivada de MDE con área drenada >= 10 km² o caudal >= 0.1 m³/s",
+      "coverage": "Global (extractos regionales por continente/región)",
+      "notes": "Sin archivos regionalizados alojados actualmente en public/data/. Descarga desde https://www.hydrosheds.org/products/hydrorivers, convierte a FlatGeobuf (.fgb) con índice espacial o GeoJSON y cárgalo localmente o alójalo en public/data/.",
+      "files": []
+    },
+    {
+      "sourceId": "hydrolakes",
+      "configured": false,
+      "version": "HydroLAKES v1.0 (HydroSHEDS)",
+      "scaleOrResolution": "Polígonos globales de lagos y embalses >= 10 ha (>= 0.1 km²)",
+      "coverage": "Global (extractos regionales)",
+      "notes": "Sin archivos regionalizados alojados actualmente en public/data/. Descarga desde https://www.hydrosheds.org/products/hydrolakes y cárgalo localmente (.fgb / .geojson) o alójalo en public/data/.",
+      "files": []
+    },
+    {
+      "sourceId": "hydrobasins",
+      "configured": false,
+      "version": "HydroBASINS v1.c (HydroSHEDS, niveles Pfafstetter 1-12)",
+      "scaleOrResolution": "15 segundos de arco (~500 m); polígonos jerárquicos de cuencas y subcuencas",
+      "coverage": "Global (extractos regionales)",
+      "notes": "Sin archivos regionalizados alojados actualmente en public/data/. Descarga desde https://www.hydrosheds.org/products/hydrobasins y cárgalo localmente (.fgb / .geojson) o alójalo en public/data/.",
+      "files": []
+    },
+    {
+      "sourceId": "inegi",
+      "configured": false,
+      "version": "INEGI Red Hidrográfica escala 1:50,000 (SIATL) / 1:250,000",
+      "scaleOrResolution": "Escala oficial 1:50,000 (SIATL) o 1:250,000 (CONAFOR/INEGI)",
+      "coverage": "México (regionalizado por Región Hidrológica)",
+      "notes": "Las capas OGC WMS de INEGI/CONAFOR se visualizan en el mapa 2D pero no permiten consulta vectorial directa por CORS. Para análisis vectorial oficial sin Overpass, importa aquí archivos locales INEGI en formato .fgb, .geojson o .kml, o aloja extractos regionalizados en public/data/.",
+      "files": []
+    }
+  ]
+}

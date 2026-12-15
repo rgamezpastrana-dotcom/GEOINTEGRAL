@@ -114,11 +114,39 @@ Este documento registra los hallazgos, correcciones algorítmicas, mejoras de tr
 
 ---
 
+## 5 bis. Ampliación del Módulo Climatológico a Análisis Climatológico y Bioclimático
+
+El módulo climatológico se amplió a **«Análisis Climatológico y Bioclimático»** sin alterar los módulos de Hidrología, Geodesia ni Relieve, ni introducir claves API o servicios de pago:
+
+- **Clasificaciones climáticas independientes**:
+  - Se añadió el clasificador internacional **Köppen-Geiger (Peel et al., 2007)** (`classifyKoppenGeiger` en `src/utils/bioclimate/bioclimateAnalysis.ts`), sensible al hemisferio, mostrado de forma separada a **Köppen modificado por Enriqueta García (México)** (conservando la alerta territorial `SITIO FUERA DEL TERRITORIO DONDE EL SISTEMA ADAPTADO ES VÁLIDO`) y estrictamente separado de los índices de aridez.
+- **Diagramas e indicadores ombrotérmicos**:
+  - Se conservó el climograma convencional y se incorporaron los diagramas interactivos de **Bagnouls-Gaussen** ($P = 2T$) y **Walter-Lieth** (escala $P = 2T$ hasta $100\,\text{mm}$ y compresión $1:10$ por encima de $100\,\text{mm}$ con área azul oscura para precipitación abundante, rayado vertical para periodos húmedos y punteado cálido para periodos secos).
+  - Por rigor metodológico, **no se representan barras de heladas** en Walter-Lieth al no disponerse de series completas de temperaturas mínimas diarias absolutas.
+  - Se calculan automáticamente los 8 indicadores ombrotérmicos (meses secos/no secos, porcentaje anual, periodos secos con continuidad cíclica diciembre–enero, duración máxima consecutiva, mes de mayor déficit, déficit mensual $\max(0, 2T - P)$ y acumulado anual), documentando el tratamiento de la igualdad $P = 2T$ (seco), las temperaturas $T < 0\,^\circ\text{C}$ y aclarando que el déficit ombrotérmico **no equivale a un déficit hídrico físico del suelo**.
+- **Evapotranspiración de referencia / potencial ($\text{ET}_0 / \text{ETP}$) sin sustitución silenciosa**:
+  - En Open-Meteo (`era5_seamless`, 1991–2020) se recupera `et0_fao_evapotranspiration` diaria y se agrega primero como total mensual por año calendario antes de promediar los años válidos (`aggregateMonthlyEt0FromDailySeries`, mínimo 25 años válidos).
+  - En NASA POWER (`MERRA-2`) la serie directa $\text{ET}_0$ FAO-56 se reporta explícitamente como `N/D` sin sustitución silenciosa.
+  - Se implementan dos métodos alternativos seleccionables de forma explícita: **Thornthwaite (1948)** (con corrección fotoperiódica $K$ por latitud y ajuste de Willmott para $T \ge 26.5\,^\circ\text{C}$) y **Hargreaves-Samani (1985)** (con radiación extraterrestre $R_a$ FAO-56 y advertencia obligatoria cuando $T_{\max}/T_{\min}$ provienen de estimaciones derivadas de NASA POWER).
+- **Índices de aridez climática independientes**:
+  - **De Martonne**: $I_{\text{DM}} = P / (T + 10)$ ($\text{mm}/^\circ\text{C}$, válido solo para $T > -10\,^\circ\text{C}$).
+  - **Lang**: $I_L = P / T$ ($\text{mm}/^\circ\text{C}$, válido solo para $T > 0\,^\circ\text{C}$).
+  - **UNEP**: $\text{AI} = P / \text{ETP}$ (adimensional, válido solo para $\text{ETP} > 0$, umbrales exactos $<0.05$, $0.05\text{–}<0.20$, $0.20\text{–}<0.50$, $0.50\text{–}<0.65$, $\ge 0.65$).
+  - Se incluye la advertencia conceptual obligatoria distinguiendo **aridez climática** (rasgo permanente) de **sequía meteorológica** (anomalía temporal).
+- **Referencia cartográfica opcional Global AI & PET Database v3 (`1970–2000`)**:
+  - Sin inventar URLs ni valores, el usuario puede consultar un archivo GeoTIFF local o una URL COG propia (`src/utils/bioclimate/globalAridityGeoTiff.ts`), muestreando el píxel exacto en el navegador con `geotiff` + `proj4`, aplicando el factor de escala oficial (`0.0001` para `AI v3`), detectando `NoData` y contrastando explícitamente el periodo cartográfico `1970–2000` frente a las normales activas `1991–2020`.
+- **Balance hídrico climático mensual ($\text{BH} = P - \text{ETP}$)**:
+  - Calcula déficit hídrico potencial $\max(0, \text{ETP} - P)$, excedente potencial $\max(0, P - \text{ETP})$, acumulados anuales y periodos consecutivos de déficit (incluyendo cruce diciembre–enero), con dos gráficos interactivos y advertencia explícita de que **no es un balance hídrico del suelo** (no modela capacidad de campo, escorrentía ni recarga).
+- **Exportaciones de alta resolución (300 / 600 DPI)**:
+  - PNG a **300 DPI** y **600 DPI** con chunk `pHYs` real para climograma, Bagnouls-Gaussen, Walter-Lieth y balance hídrico (`src/utils/bioclimate/bioclimateChartRenderer.ts`), **CSV bioclimático completo** (`src/utils/bioclimate/bioclimateExports.ts`) e **informe PDF bioclimático a 300 DPI** (`src/utils/climatePdfExport.ts`).
+
+---
+
 ## 6. Validación Automatizada y Comparación contra QGIS / GDAL / PROJ
 
 Se implementó y amplió la suite de pruebas **`tests/scientificValidation.test.ts`** ejecutable mediante `npm test` (`tsx --test tests/scientificValidation.test.ts`).
 
-### Resultados verificados (`38 / 38` pruebas superadas, `0` fallos)
+### Resultados verificados (`49 / 49` pruebas superadas, `0` fallos)
 
 | Suite | Caso de prueba sintético / referencia | Referencia de comparación | Resultado |
 |---|---|---|---|
@@ -132,6 +160,7 @@ Se implementó y amplió la suite de pruebas **`tests/scientificValidation.test.
 | 8 | Series climatológicas (`Af`, `Aw(g)`, `A(C)`, `(A)C`, `C(w1)`, `C(E)`, `BW`, `BS0`, `BS1`, `ET(H)`, `EF`, Hemisferio Sur) y comparación con estación | García (2004, UNAM) | Clasificación consistente en los 12 perfiles; separación categórica vs. $\Delta T$, $\Delta P\,\text{mm}$, $\Delta P\,\%$; sin `concordanceScore` |
 | 9 | Exportación GeoTIFF y reproyección `EPSG:3857` → `EPSG:4326` | Especificación GeoTIFF / GDAL | `ProjectedCSTypeGeoKey: 3857 / 32614` para proyectados; reproyección corrige sesgo no lineal de Mercator ($10^\circ\text{N}$–$50^\circ\text{N}$) y preserva NoData |
 | 10 | Hidrología: 757 cuencas CONAGUA (DOF 2023/2020), topología 0/757 inválidas, identificación exacta vs. aproximada, recorte circular ($L=2\,\text{km}$, $D=2/\pi$), dist. punto-segmento $=0$, multipolígono OSM con isla, presa `LineString`, consultas sin datos y coherencia CSV/GeoJSON/GloFAS | DOF 28/12/2023, OGC Simple Features / RFC 7946 | `0/757` geometrías inválidas; `757/757` DOF 2023 y 2020; recorte exacto $2.0\,\text{km}$; isla restada ($400 - 100 = 300\,\text{ha}$); presa conservada como `LineString`; `no_data` sin ceros ficticios |
+| 11 | Bioclimatología: meses secos ($P \le 2T$, $P=2T$, $T<0$), escala $P=2T$ y compresión Walter-Lieth $1:10$, cruce cíclico Dic–Ene, umbrales y dominios inválidos De Martonne / Lang / UNEP, agregación $\text{ET}_0$ FAO-56 y cero sustitución silenciosa, balance hídrico $\text{BH}=P-\text{ETP}$, muestreo GeoTIFF real Global AI v3 (`0.0001` y `NoData`), Köppen-Geiger y coherencia CSV | Bagnouls-Gaussen (1953), Walter-Lieth (1960), De Martonne (1926), Lang (1915), UNEP (1997), Allen et al. (1998), Peel et al. (2007), Zomer et al. (2022) | Verificación exacta de umbrales, dominios inválidos (`null`), cruce Dic–Ene, `NoData`, factor `0.0001` y contraste `1970–2000` vs. `1991–2020` |
 
 ---
 
@@ -149,7 +178,7 @@ En cumplimiento del principio de transparencia científica, se declara expresame
 
 ## 8. Archivos Modificados / Creados
 
-- **Climatología**: `src/types.ts`, `src/data/mexicoStations.ts`, `src/utils/enriquetaGarcia.ts`, `src/utils/climateAndElevation.ts`, `src/components/ClimatePanel.tsx`, `src/utils/climatePdfExport.ts`, `src/utils/exportReport.ts`.
+- **Climatología y Bioclimatología**: `src/types.ts`, `src/types/bioclimate.ts` (nuevo), `src/config/modules.ts`, `src/data/mexicoStations.ts`, `src/utils/enriquetaGarcia.ts`, `src/utils/climateAndElevation.ts`, `src/utils/bioclimate/bioclimateAnalysis.ts` (nuevo), `src/utils/bioclimate/globalAridityGeoTiff.ts` (nuevo), `src/utils/bioclimate/bioclimateChartRenderer.ts` (nuevo), `src/utils/bioclimate/bioclimateExports.ts` (nuevo), `src/components/bioclimate/OmbrothermicDiagramsPanel.tsx` (nuevo), `src/components/bioclimate/AridityPanel.tsx` (nuevo), `src/components/bioclimate/WaterBalancePanel.tsx` (nuevo), `src/components/ClimogramChart.tsx`, `src/components/ClimatePanel.tsx`, `src/components/modules/ClimateModule.tsx`, `src/utils/climatePdfExport.ts`, `src/utils/exportReport.ts`.
 - **Topografía, Superficies y Perfiles**: `src/types/terrain.ts`, `src/utils/terrain/terrainMath.ts`, `src/utils/terrain/terrainAnalysisCore.ts` (nuevo), `src/workers/terrainAnalysis.worker.ts`, `src/utils/terrain/terrariumTileStore.ts`, `src/utils/terrain/geotiffLoader.ts`, `src/utils/terrain/palettes.ts`, `src/utils/terrain/leafletTerrainOverlay.ts`, `src/utils/terrain/terrainService.ts`, `src/utils/terrain/terrainExports.ts`, `src/hooks/useReliefAnalysis.ts`, `src/components/LeafletMap.tsx`, `src/components/terrain/Terrain3DMap.tsx`, `src/components/modules/ReliefModule.tsx`, `src/App.tsx`.
 - **Hidrología y Cuencas**: `public/data/conagua_cuencas_2020.json` (actualizado DOF 2023 + topología reparada), `src/types/hydrology.ts`, `src/utils/hydrology/hydrologyService.ts`, `src/utils/hydrology/exportHydrologyMap.ts` (nuevo), `src/utils/hydrology/exportHydrologyPdf.ts`, `src/hooks/useHydrologyAnalysis.ts`, `src/components/modules/HydrologyModule.tsx`, `src/components/LeafletMap.tsx`, `src/components/MapSection.tsx`, `src/App.tsx`.
 - **Validación, CI y Documentación**: `package.json`, `.github/workflows/deploy.yml`, `tests/scientificValidation.test.ts`, `AUDITORIA_CIENTIFICA.md`.

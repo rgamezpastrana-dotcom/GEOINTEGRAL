@@ -3,14 +3,17 @@ import {
   AlertTriangle,
   ArrowLeft,
   FileDown,
+  FileSpreadsheet,
   Loader2,
   MapPin,
   Mountain,
 } from 'lucide-react';
 import { LocationReport, NearbyLocality, OpenBasemapId } from '../../types';
+import type { Et0Method, GlobalAridityV3Sample } from '../../types/bioclimate';
 import { AppModuleId } from '../../config/modules';
 import { getBasemapDefinition } from '../../config/basemaps';
 import type { MapViewportSnapshot } from '../../utils/exportMapPng';
+import { downloadBioclimateCsv } from '../../utils/bioclimate/bioclimateExports';
 import { ClimatePanel } from '../ClimatePanel';
 
 interface ClimateModuleProps {
@@ -33,12 +36,26 @@ export const ClimateModule: React.FC<ClimateModuleProps> = ({
     message: string;
     alternatives?: OpenBasemapId[];
   } | null>(null);
+  const [selectedEt0Method, setSelectedEt0Method] = useState<Et0Method>('open_meteo_fao');
+  const [globalAriditySample, setGlobalAriditySample] = useState<GlobalAridityV3Sample | null>(
+    null
+  );
 
   useEffect(() => {
     setPdfError(null);
+    setGlobalAriditySample(null);
   }, [report.coordinates.lat, report.coordinates.lng]);
 
   const isClimateLoading = report.climate.status === 'loading';
+  const hasMonthlyData = report.climate.monthly.length === 12;
+
+  const handleExportBioclimateCsv = () => {
+    if (isClimateLoading || !hasMonthlyData) return;
+    downloadBioclimateCsv(report, {
+      selectedEt0Method,
+      globalAriditySample,
+    });
+  };
 
   const handleExportClimatePdf = async (overrideBasemap?: OpenBasemapId | null) => {
     if (isClimateLoading || isExportingPdf) return;
@@ -51,15 +68,24 @@ export const ClimateModule: React.FC<ClimateModuleProps> = ({
         import('../../utils/exportMapPng'),
       ]);
 
+      const bioclimateContext = {
+        selectedEt0Method,
+        globalAriditySample,
+      };
+
       try {
         if (overrideBasemap === null) {
-          await exportClimateModuleToPdf300Dpi(report);
+          await exportClimateModuleToPdf300Dpi(report, undefined, bioclimateContext);
         } else {
-          await exportClimateModuleToPdf300Dpi(report, {
-            viewport: getMapViewport(),
-            mapType: overrideBasemap ?? activeBasemap,
-            selectedLocality,
-          });
+          await exportClimateModuleToPdf300Dpi(
+            report,
+            {
+              viewport: getMapViewport(),
+              mapType: overrideBasemap ?? activeBasemap,
+              selectedLocality,
+            },
+            bioclimateContext
+          );
         }
       } catch (err) {
         if (err instanceof MapExportError) {
@@ -71,7 +97,7 @@ export const ClimateModule: React.FC<ClimateModuleProps> = ({
           const message =
             err instanceof Error
               ? err.message
-              : 'No fue posible generar el PDF climatológico a 300 DPI.';
+              : 'No fue posible generar el PDF climatológico y bioclimático a 300 DPI.';
           setPdfError({ message });
         }
       }
@@ -88,7 +114,7 @@ export const ClimateModule: React.FC<ClimateModuleProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Barra de contexto espacial del punto analizado y exportación PDF 300 DPI */}
+      {/* Barra de contexto espacial del punto analizado y exportación PDF 300 DPI / CSV */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700">
           <span className="inline-flex items-center gap-1.5 font-bold text-slate-900">
@@ -111,9 +137,20 @@ export const ClimateModule: React.FC<ClimateModuleProps> = ({
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
           <button
             type="button"
+            disabled={isClimateLoading || !hasMonthlyData}
+            onClick={handleExportBioclimateCsv}
+            title="Descarga tabla CSV estructurada con metadatos, Köppen-Geiger, Enriqueta García, indicadores ombrotérmicos, índices de aridez, métodos de ET₀ y balance hídrico mensual"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>CSV Bioclimático</span>
+          </button>
+
+          <button
+            type="button"
             disabled={isClimateLoading || isExportingPdf}
             onClick={() => void handleExportClimatePdf()}
-            title="Descarga un informe PDF a 300 DPI con mapa cartográfico, clasificación Köppen-García, climograma, estacionalidad, tabla de 12 meses y doble verificación"
+            title="Descarga un informe PDF a 300 DPI con mapa cartográfico, Köppen-Geiger, Enriqueta García, climograma, diagramas ombrotérmicos Bagnouls-Gaussen y Walter-Lieth, aridez, balance hídrico, tabla de 12 meses y estación de referencia"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm transition cursor-pointer"
           >
             {isExportingPdf ? (
@@ -124,7 +161,7 @@ export const ClimateModule: React.FC<ClimateModuleProps> = ({
             ) : (
               <>
                 <FileDown className="w-3.5 h-3.5" />
-                <span>Descargar PDF Climático (300 DPI)</span>
+                <span>PDF Bioclimático (300 DPI)</span>
               </>
             )}
           </button>
@@ -188,10 +225,16 @@ export const ClimateModule: React.FC<ClimateModuleProps> = ({
         </div>
       )}
 
-      {/* Módulo Climatológico completo a ancho completo */}
+      {/* Módulo Climatológico y Bioclimático completo a ancho completo */}
       <ClimatePanel
         climate={report.climate}
         localityName={report.localityName || report.administrativeArea}
+        coordinates={report.coordinates}
+        elevationMeters={report.elevation.elevationMeters}
+        selectedEt0Method={selectedEt0Method}
+        onSelectEt0Method={setSelectedEt0Method}
+        globalAriditySample={globalAriditySample}
+        onUpdateGlobalAriditySample={setGlobalAriditySample}
       />
     </div>
   );

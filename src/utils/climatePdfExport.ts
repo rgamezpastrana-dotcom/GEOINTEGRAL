@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { ClimateData, LocationReport, NearbyLocality, OpenBasemapId } from '../types';
+import type { Et0Method, GlobalAridityV3Sample } from '../types/bioclimate';
 import { getBasemapDefinition } from '../config/basemaps';
 import {
   MapViewportSnapshot,
@@ -10,11 +11,28 @@ import {
   OUT_OF_MEXICO_GARCIA_NOTICE,
   isPointInMexicoTerritory,
 } from './climateAndElevation';
+import {
+  classifyKoppenGeiger,
+  computeAllEt0Methods,
+  computeAridityAnalysis,
+  computeClimaticWaterBalance,
+  computeOmbrothermicAnalysis,
+} from './bioclimate/bioclimateAnalysis';
+import {
+  renderBagnoulsGaussenPngDataUrl,
+  renderWalterLiethPngDataUrl,
+  renderWaterBalancePngDataUrl,
+} from './bioclimate/bioclimateChartRenderer';
 
 export interface ClimatePdfMapContext {
   viewport: MapViewportSnapshot;
   mapType: OpenBasemapId;
   selectedLocality?: NearbyLocality | null;
+}
+
+export interface ClimatePdfBioclimateContext {
+  selectedEt0Method?: Et0Method;
+  globalAriditySample?: GlobalAridityV3Sample | null;
 }
 
 const MONTH_FULL_NAMES = [
@@ -555,12 +573,47 @@ function renderSeasonalityAndRange300DpiDataUrl(climate: ClimateData): string | 
  */
 export async function exportClimateModuleToPdf300Dpi(
   report: LocationReport,
-  mapContext?: ClimatePdfMapContext
+  mapContext?: ClimatePdfMapContext,
+  bioclimateContext?: ClimatePdfBioclimateContext
 ): Promise<void> {
   const climate = report.climate;
   const garcia = climate.garcia;
   const dv = climate.doubleVerification;
   const meta = climate.sourceMetadata;
+
+  const selectedEt0Method: Et0Method = bioclimateContext?.selectedEt0Method ?? 'open_meteo_fao';
+  const globalAriditySample = bioclimateContext?.globalAriditySample ?? null;
+
+  const koppenGeiger =
+    climate.koppenGeiger ??
+    (climate.monthly.length === 12
+      ? classifyKoppenGeiger(climate.monthly, report.coordinates.lat)
+      : null);
+  const ombrothermic =
+    climate.ombrothermic ??
+    (climate.monthly.length === 12 ? computeOmbrothermicAnalysis(climate.monthly) : null);
+  const et0Methods =
+    climate.et0Methods ??
+    computeAllEt0Methods(climate.monthly, report.coordinates.lat, meta);
+  const activeEt0Series = et0Methods[selectedEt0Method];
+  const sourceDesc = meta
+    ? `${meta.providerName} (${meta.modelId}, ${meta.period})`
+    : 'Normales climatológicas activas';
+  const aridity = computeAridityAnalysis(
+    climate.monthly.length === 12 ? climate.annualPrecipitation : null,
+    climate.monthly.length === 12 ? climate.annualMeanTemp : null,
+    activeEt0Series,
+    sourceDesc
+  );
+  const waterBalance = computeClimaticWaterBalance(climate.monthly, activeEt0Series);
+
+  const diagramMeta = {
+    localityName: report.localityName || report.administrativeArea || 'Sitio analizado',
+    coordinates: report.coordinates,
+    elevationMeters: report.elevation.elevationMeters,
+    sourceLabel: meta ? `${meta.providerName} (${meta.modelId})` : undefined,
+    periodLabel: meta?.period,
+  };
 
   // 1. Renderizar mapa cartográfico del sitio a 300 DPI efectivos si se proporcionó contexto
   let renderedMap: {
@@ -582,9 +635,21 @@ export async function exportClimateModuleToPdf300Dpi(
     });
   }
 
-  // 2. Renderizar diagramas climatológicos a 300 DPI
+  // 2. Renderizar diagramas climatológicos y bioclimáticos a 300 DPI
   const climogramDataUrl = renderClimogram300DpiDataUrl(climate);
   const seasonalityDataUrl = renderSeasonalityAndRange300DpiDataUrl(climate);
+  const bagnoulsDataUrl =
+    ombrothermic && typeof document !== 'undefined'
+      ? renderBagnoulsGaussenPngDataUrl(climate, ombrothermic, diagramMeta, 300)
+      : null;
+  const walterLiethDataUrl =
+    ombrothermic && typeof document !== 'undefined'
+      ? renderWalterLiethPngDataUrl(climate, ombrothermic, diagramMeta, 300)
+      : null;
+  const waterBalanceDataUrl =
+    waterBalance.available && typeof document !== 'undefined'
+      ? renderWaterBalancePngDataUrl(waterBalance, diagramMeta, 300)
+      : null;
 
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -603,9 +668,9 @@ export async function exportClimateModuleToPdf300Dpi(
     doc.rect(0, 0, pageWidth, 24, 'F');
 
     doc.setTextColor(255, 255, 255);
-    doc.setFontSize(11.5);
+    doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
-    doc.text('INFORME CLIMATOLÓGICO INTEGRAL (300 DPI)', margin, 9);
+    doc.text('INFORME TÉCNICO DE ANÁLISIS CLIMATOLÓGICO Y BIOCLIMÁTICO (300 DPI)', margin, 9);
 
     doc.setFontSize(7.8);
     doc.setTextColor(52, 211, 153); // emerald-400
@@ -622,7 +687,7 @@ export async function exportClimateModuleToPdf300Dpi(
       doc.addPage();
       drawPageHeader(
         nextSectionSubtitle ||
-          `${report.localityName || 'Sitio analizado'} · Sistema Köppen Modificado por Enriqueta García`
+          `${report.localityName || 'Sitio analizado'} · Análisis Climatológico y Bioclimático`
       );
     }
   };
@@ -633,7 +698,7 @@ export async function exportClimateModuleToPdf300Dpi(
     doc.setDrawColor(203, 213, 225);
     doc.roundedRect(margin, y, contentWidth, 7.5, 1.5, 1.5, 'FD');
     doc.setTextColor(15, 23, 42);
-    doc.setFontSize(9.5);
+    doc.setFontSize(9.2);
     doc.setFont('helvetica', 'bold');
     doc.text(title, margin + 3, y + 5.1);
     y += 10.5;
@@ -645,10 +710,10 @@ export async function exportClimateModuleToPdf300Dpi(
     .join(', ');
 
   // ============================================================================
-  // PÁGINA 1: IDENTIFICACIÓN DEL SITIO, MAPA 300 DPI Y CLASIFICACIÓN E. GARCÍA
+  // PÁGINA 1: IDENTIFICACIÓN DEL SITIO, MAPA 300 DPI Y CLASIFICACIÓN CLIMÁTICA
   // ============================================================================
   drawPageHeader(
-    `Generado: ${report.timestamp} | WGS84 | Köppen Modificado por Enriqueta García (UNAM / CONABIO / INEGI)`
+    `Generado: ${report.timestamp} | WGS84 | Köppen-Geiger · Enriqueta García · Ombrotérmico · Aridez · Balance Hídrico`
   );
 
   // Tarjeta compacta de ubicación geográfica y elevación
@@ -711,8 +776,8 @@ export async function exportClimateModuleToPdf300Dpi(
     y += attrLines.length * 3.1 + 4;
   }
 
-  // 2. Clasificación Climática Köppen Modificada por Enriqueta García
-  drawSectionTitle('2. CLASIFICACIÓN CLIMÁTICA KÖPPEN MODIFICADA POR ENRIQUETA GARCÍA');
+  // 2. Clasificación Climática Independiente (Köppen-Geiger Internacional y Enriqueta García)
+  drawSectionTitle('2. CLASIFICACIÓN CLIMÁTICA (KÖPPEN-GEIGER INTERNACIONAL Y ENRIQUETA GARCÍA)');
 
   if (climate.status === 'error' && climate.monthly.length === 0) {
     doc.setFillColor(254, 242, 242);
@@ -735,6 +800,37 @@ export async function exportClimateModuleToPdf300Dpi(
     doc.text(errLines, margin + 4, y + 11.5);
     y += boxH + 5;
   } else {
+    // 2A. Clasificación Internacional Köppen-Geiger (independiente)
+    if (koppenGeiger) {
+      const kgDescLines = doc.splitTextToSize(
+        `${koppenGeiger.description} Umbral de aridez Köppen P_th = ${koppenGeiger.aridityThresholdMm} mm (Hemisferio ${koppenGeiger.hemisphere === 'N' ? 'Norte' : 'Sur'}). Sistema independiente de Enriqueta García y de los índices de aridez.`,
+        contentWidth - 8
+      );
+      const kgBoxH = Math.max(22, 12 + kgDescLines.length * 3.5 + 3);
+      ensureSpace(kgBoxH + 4);
+      doc.setFillColor(238, 242, 255); // indigo-50
+      doc.setDrawColor(165, 180, 252); // indigo-300
+      doc.roundedRect(margin, y, contentWidth, kgBoxH, 2, 2, 'FD');
+      doc.setTextColor(49, 46, 129);
+      doc.setFontSize(7.5);
+      doc.setFont('helvetica', 'bold');
+      doc.text(
+        `SISTEMA INTERNACIONAL KÖPPEN-GEIGER (${koppenGeiger.bibliographicReference})`,
+        margin + 4,
+        y + 4.8
+      );
+      doc.setFontSize(12);
+      doc.text(koppenGeiger.code, margin + 4, y + 10.6);
+      doc.setTextColor(15, 23, 42);
+      doc.setFontSize(9.2);
+      doc.text(`${koppenGeiger.name}  ·  ${koppenGeiger.mainGroupLabel}`, margin + 24, y + 10.2);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.4);
+      doc.setTextColor(51, 65, 85);
+      doc.text(kgDescLines, margin + 4, y + 14.8);
+      y += kgBoxH + 4;
+    }
+
     const isOutsideMexico =
       climate.isMexicoTerritory === false ||
       climate.doubleVerification?.isMexicoTerritory === false ||
@@ -979,9 +1075,287 @@ export async function exportClimateModuleToPdf300Dpi(
     }
 
     // ============================================================================
-    // SECCIÓN 4: TABLA DE NORMALES CLIMATOLÓGICAS MENSUALES (12 MESES)
+    // SECCIÓN 4: ANÁLISIS OMBROTÉRMICO (BAGNOULS-GAUSSEN Y WALTER-LIETH, 300 DPI)
     // ============================================================================
-    drawSectionTitle('4. TABLA DE NORMALES CLIMATOLÓGICAS MENSUALES (12 MESES)');
+    if (ombrothermic) {
+      doc.addPage();
+      drawPageHeader(
+        `${report.localityName || 'Sitio'} · Diagramas Ombrotérmicos (300 DPI) e Indicadores`
+      );
+      drawSectionTitle('4. ANÁLISIS OMBROTÉRMICO: BAGNOULS-GAUSSEN Y WALTER-LIETH (300 DPI)');
+
+      if (bagnoulsDataUrl) {
+        const bgW = contentWidth;
+        const bgH = bgW * (540 / 1075);
+        ensureSpace(bgH + 6);
+        doc.addImage(bagnoulsDataUrl, 'PNG', margin, y, bgW, bgH, undefined, 'NONE');
+        y += bgH + 4;
+      }
+
+      if (walterLiethDataUrl) {
+        const wlW = contentWidth;
+        const wlH = wlW * (550 / 1075);
+        ensureSpace(wlH + 6);
+        doc.addImage(walterLiethDataUrl, 'PNG', margin, y, wlW, wlH, undefined, 'NONE');
+        y += wlH + 4;
+      }
+
+      const periodsText =
+        ombrothermic.dryPeriods.length > 0
+          ? ombrothermic.dryPeriods
+              .map(
+                (p) =>
+                  `${p.label} (${p.lengthMonths} mes${p.lengthMonths === 1 ? '' : 'es'}${p.wrapsYearBoundary ? ', cruza Dic–Ene' : ''})`
+              )
+              .join('; ')
+          : 'Sin periodos secos detectados';
+      const subZeroMonthsCount = ombrothermic.months.filter((m) => m.isSubZeroTemp).length;
+
+      ensureSpace(50);
+      autoTable(doc, {
+        startY: y,
+        margin: { left: margin, right: margin },
+        theme: 'grid',
+        styles: { fontSize: 7.5, cellPadding: 2.0, textColor: [30, 41, 59] },
+        headStyles: { fillColor: [180, 83, 9], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+        columnStyles: {
+          0: { cellWidth: 64, fontStyle: 'bold', fillColor: [248, 250, 252] },
+          1: { cellWidth: 118 },
+        },
+        head: [['Indicador Ombrotérmico (Criterio P <= 2T)', 'Valor / Interpretación']],
+        body: [
+          [
+            'Meses secos / no secos',
+            `${ombrothermic.dryMonthsCount} secos (${ombrothermic.dryMonthsPercentage}%) · ${ombrothermic.nonDryMonthsCount} no secos`,
+          ],
+          [
+            'Periodos secos (inicio, fin y cruce anual)',
+            `${ombrothermic.dryPeriodsCount} periodo(s): ${periodsText}`,
+          ],
+          [
+            'Duración máxima consecutiva',
+            `${ombrothermic.maxConsecutiveDryMonths} mes(es)`,
+          ],
+          [
+            'Mes de mayor déficit ombrotérmico',
+            ombrothermic.peakDeficitMonth
+              ? `${ombrothermic.peakDeficitMonth.month} (${ombrothermic.peakDeficitMonth.deficitMm.toFixed(1)} mm-eq)`
+              : 'Sin déficit ombrotérmico (0.0 mm-eq)',
+          ],
+          [
+            'Déficit ombrotérmico anual acumulado',
+            `${ombrothermic.cumulativeOmbrothermicDeficitMm.toFixed(1)} mm-eq  [suma mensual de max(0, 2T - P)]`,
+          ],
+          [
+            'Tratamiento de igualdad (P = 2T) y T < 0 °C',
+            `Igualdad: ${ombrothermic.equalityBoundaryMonths.length} mes(es) tratados como secos (P <= 2T). Meses con T < 0 °C: ${subZeroMonthsCount} (regla de temperaturas negativas documentada).`,
+          ],
+        ],
+      });
+      y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 3.5;
+
+      const ombroDiscLines = doc.splitTextToSize(
+        `${ombrothermic.physicalDeficitDisclaimer} En Walter-Lieth no se representan barras de heladas por no disponerse de series completas de temperaturas mínimas diarias absolutas.`,
+        contentWidth - 8
+      );
+      const ombroDiscH = ombroDiscLines.length * 3.4 + 6;
+      ensureSpace(ombroDiscH + 4);
+      doc.setFillColor(255, 251, 235);
+      doc.setDrawColor(252, 211, 77);
+      doc.roundedRect(margin, y, contentWidth, ombroDiscH, 1.5, 1.5, 'FD');
+      doc.setTextColor(120, 53, 15);
+      doc.setFontSize(7.2);
+      doc.setFont('helvetica', 'normal');
+      doc.text(ombroDiscLines, margin + 4, y + 4.3);
+      y += ombroDiscH + 4;
+    }
+
+    // ============================================================================
+    // SECCIÓN 5: ÍNDICES DE ARIDEZ CLIMÁTICA (DE MARTONNE, LANG, UNEP) + GLOBAL AI v3
+    // ============================================================================
+    drawSectionTitle('5. ÍNDICES DE ARIDEZ CLIMÁTICA (DE MARTONNE, LANG Y UNEP)');
+
+    ensureSpace(58);
+    autoTable(doc, {
+      startY: y,
+      margin: { left: margin, right: margin },
+      theme: 'grid',
+      styles: { fontSize: 7.3, cellPadding: 2.0, textColor: [30, 41, 59] },
+      headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold', fontSize: 7.3 },
+      columnStyles: {
+        0: { cellWidth: 34, fontStyle: 'bold' },
+        1: { cellWidth: 30 },
+        2: { cellWidth: 24, halign: 'right', fontStyle: 'bold' },
+        3: { cellWidth: 34 },
+        4: { cellWidth: 60 },
+      },
+      head: [['Índice', 'Ecuación', 'Valor', 'Categoría', 'Dominio válido / Fuente']],
+      body: [aridity.deMartonne, aridity.lang, aridity.unep].map((idx) => [
+        `${idx.name} (${idx.symbol})`,
+        idx.equation,
+        idx.status === 'valid' && idx.value !== null
+          ? `${idx.value.toFixed(idx.id === 'unep' ? 3 : 1)}${idx.units !== 'adimensional' ? ` ${idx.units}` : ''}`
+          : 'N/D',
+        idx.category || idx.invalidReason || 'No aplicable',
+        `${idx.validDomainDescription} · ${idx.sourceDescription}`,
+      ]),
+    });
+    y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 3.5;
+
+    // Aviso obligatorio Aridez vs. Sequía meteorológica
+    const aridLines = doc.splitTextToSize(
+      `Distinción conceptual obligatoria: ${aridity.aridityVsDroughtNote} Las clasificaciones Köppen-Geiger y Enriqueta García se mantienen independientes de estos índices.`,
+      contentWidth - 8
+    );
+    const aridBoxH = aridLines.length * 3.4 + 6;
+    ensureSpace(aridBoxH + 4);
+    doc.setFillColor(239, 246, 255);
+    doc.setDrawColor(147, 197, 253);
+    doc.roundedRect(margin, y, contentWidth, aridBoxH, 1.5, 1.5, 'FD');
+    doc.setTextColor(30, 58, 138);
+    doc.setFontSize(7.2);
+    doc.setFont('helvetica', 'normal');
+    doc.text(aridLines, margin + 4, y + 4.3);
+    y += aridBoxH + 4;
+
+    // Referencia cartográfica opcional Global AI & PET v3 (1970-2000)
+    if (globalAriditySample) {
+      ensureSpace(34);
+      autoTable(doc, {
+        startY: y,
+        margin: { left: margin, right: margin },
+        theme: 'striped',
+        styles: { fontSize: 7.2, cellPadding: 1.9, textColor: [30, 41, 59] },
+        headStyles: { fillColor: [30, 64, 175], textColor: 255, fontStyle: 'bold', fontSize: 7.3 },
+        columnStyles: { 0: { cellWidth: 52, fontStyle: 'bold' }, 1: { cellWidth: 130 } },
+        head: [['Referencia Global AI & PET Database v3 (1970–2000)', 'Valor muestreado']],
+        body: [
+          ['Archivo / URL GeoTIFF', globalAriditySample.fileNameOrUrl],
+          ['Periodo cartográfico / Contraste', `${globalAriditySample.referencePeriod} vs. normal activa ${meta?.period || '1991–2020'}`],
+          ['CRS / Resolución espacial', `${globalAriditySample.crsText} · ${globalAriditySample.spatialResolutionText}`],
+          [
+            'Valor físico escalado',
+            globalAriditySample.isNoData || globalAriditySample.scaledValue === null
+              ? 'NoData (sin cobertura válida en este píxel)'
+              : `${globalAriditySample.scaledValue} (bruto: ${globalAriditySample.rawValue} × ${globalAriditySample.scaleFactor})${globalAriditySample.unepCategory ? ` · UNEP: ${globalAriditySample.unepCategory}` : ''}`,
+          ],
+          ['Nota metodológica', globalAriditySample.comparisonNote],
+        ],
+      });
+      y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 4;
+    }
+
+    // ============================================================================
+    // SECCIÓN 6: BALANCE HÍDRICO CLIMÁTICO MENSUAL (BH = P - ETP) (300 DPI)
+    // ============================================================================
+    ensureSpace(88);
+    drawSectionTitle(`6. BALANCE HÍDRICO CLIMÁTICO MENSUAL (BH = P − ETP) · ${waterBalance.methodLabel.toUpperCase()}`);
+
+    if (!waterBalance.available) {
+      const unavailText =
+        waterBalance.unavailableReason ||
+        'Balance hídrico climático no disponible (N/D) para el método de evapotranspiración seleccionado.';
+      const uLines = doc.splitTextToSize(unavailText, contentWidth - 8);
+      const uH = uLines.length * 3.5 + 8;
+      ensureSpace(uH + 4);
+      doc.setFillColor(254, 242, 242);
+      doc.setDrawColor(252, 165, 165);
+      doc.roundedRect(margin, y, contentWidth, uH, 1.5, 1.5, 'FD');
+      doc.setTextColor(153, 27, 27);
+      doc.setFontSize(7.5);
+      doc.setFont('helvetica', 'bold');
+      doc.text('Resultado: N/D (sin sustitución silenciosa de método ET₀)', margin + 4, y + 4.5);
+      doc.setFont('helvetica', 'normal');
+      doc.text(uLines, margin + 4, y + 8.5);
+      y += uH + 4;
+    } else {
+      if (waterBalanceDataUrl) {
+        const wbW = contentWidth;
+        const wbH = wbW * (620 / 1075);
+        ensureSpace(wbH + 6);
+        doc.addImage(waterBalanceDataUrl, 'PNG', margin, y, wbW, wbH, undefined, 'NONE');
+        y += wbH + 4;
+      }
+
+      const defPeriodsTxt =
+        waterBalance.deficitPeriods.length > 0
+          ? waterBalance.deficitPeriods
+              .map((p) => `${p.label} (${p.lengthMonths} m${p.wrapsYearBoundary ? ', cruza Dic–Ene' : ''})`)
+              .join('; ')
+          : 'Ninguno';
+
+      ensureSpace(74);
+      const wbRows = waterBalance.months.map((m, idx) => [
+        MONTH_FULL_NAMES[idx] || m.month,
+        `${m.precipitationMm.toFixed(1)}`,
+        m.etpMm !== null ? `${m.etpMm.toFixed(1)}` : 'N/D',
+        m.balanceMm !== null
+          ? `${m.balanceMm > 0 ? '+' : ''}${m.balanceMm.toFixed(1)}`
+          : 'N/D',
+        m.potentialDeficitMm !== null ? `${m.potentialDeficitMm.toFixed(1)}` : 'N/D',
+        m.potentialSurplusMm !== null ? `${m.potentialSurplusMm.toFixed(1)}` : 'N/D',
+      ]);
+      wbRows.push([
+        'Total Anual',
+        `${waterBalance.annualPrecipMm.toFixed(1)}`,
+        waterBalance.annualEtpMm !== null ? `${waterBalance.annualEtpMm.toFixed(1)}` : 'N/D',
+        waterBalance.annualClimateBalanceMm !== null
+          ? `${waterBalance.annualClimateBalanceMm > 0 ? '+' : ''}${waterBalance.annualClimateBalanceMm.toFixed(1)}`
+          : 'N/D',
+        waterBalance.annualCumulativeDeficitMm !== null
+          ? `${waterBalance.annualCumulativeDeficitMm.toFixed(1)}`
+          : 'N/D',
+        waterBalance.annualCumulativeSurplusMm !== null
+          ? `${waterBalance.annualCumulativeSurplusMm.toFixed(1)}`
+          : 'N/D',
+      ]);
+
+      autoTable(doc, {
+        startY: y,
+        margin: { left: margin, right: margin },
+        theme: 'striped',
+        styles: { fontSize: 7.2, cellPadding: 1.7, halign: 'right', textColor: [30, 41, 59] },
+        headStyles: { fillColor: [15, 118, 110], textColor: 255, fontStyle: 'bold', fontSize: 7.1, halign: 'right' },
+        columnStyles: {
+          0: { halign: 'left', fontStyle: 'bold', cellWidth: 28 },
+          1: { textColor: [29, 78, 216] },
+          2: { textColor: [180, 83, 9] },
+          4: { textColor: [190, 18, 60] },
+          5: { textColor: [15, 118, 110] },
+        },
+        head: [['Mes', 'P (mm)', 'ET₀/ETP (mm)', 'BH = P−ETP (mm)', 'Déficit pot. (mm)', 'Excedente pot. (mm)']],
+        body: wbRows,
+        didParseCell: (data) => {
+          if (data.section === 'head' && data.column.index === 0) {
+            data.cell.styles.halign = 'left';
+          }
+          if (data.section === 'body' && data.row.index === wbRows.length - 1) {
+            data.cell.styles.fillColor = [226, 232, 240];
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.textColor = [15, 23, 42];
+          }
+        },
+      });
+      y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 3.5;
+
+      const wbNoteText = `Periodos consecutivos con déficit (ETP > P): ${waterBalance.deficitMonthsCount} mes(es) [${defPeriodsTxt}]. ${waterBalance.soilBalanceDisclaimer}`;
+      const wbNoteLines = doc.splitTextToSize(wbNoteText, contentWidth - 8);
+      const wbNoteH = wbNoteLines.length * 3.4 + 6;
+      ensureSpace(wbNoteH + 4);
+      doc.setFillColor(240, 253, 250);
+      doc.setDrawColor(94, 234, 212);
+      doc.roundedRect(margin, y, contentWidth, wbNoteH, 1.5, 1.5, 'FD');
+      doc.setTextColor(17, 94, 89);
+      doc.setFontSize(7.2);
+      doc.setFont('helvetica', 'normal');
+      doc.text(wbNoteLines, margin + 4, y + 4.3);
+      y += wbNoteH + 4;
+    }
+
+    // ============================================================================
+    // SECCIÓN 7: TABLA DE NORMALES CLIMATOLÓGICAS MENSUALES (12 MESES)
+    // ============================================================================
+    drawSectionTitle('7. TABLA DE NORMALES CLIMATOLÓGICAS MENSUALES (12 MESES)');
 
     // Metadatos de integridad de la normal
     if (meta) {
@@ -1003,8 +1377,12 @@ export async function exportClimateModuleToPdf300Dpi(
           ? `${meta.gridElevationMeters} m`
           : 'N/D';
       const hrStr = climate.avgHumidity !== null ? `${climate.avgHumidity}%` : 'N/D';
+      const et0Str =
+        climate.annualEt0FaoMm !== null && climate.annualEt0FaoMm !== undefined
+          ? `${climate.annualEt0FaoMm.toFixed(1)} mm`
+          : 'N/D';
       doc.text(
-        `Malla: ${meta.spatialResolution}  |  Cota celda: ${gridElev}  |  HR Media Anual: ${hrStr}`,
+        `Malla: ${meta.spatialResolution}  |  Cota celda: ${gridElev}  |  HR Media: ${hrStr}  |  ET₀ FAO-56 anual: ${et0Str}`,
         margin + 3,
         y + 8.8
       );
@@ -1024,26 +1402,28 @@ export async function exportClimateModuleToPdf300Dpi(
         climate.annualPrecipitation > 0
           ? ((m.precipitationMm / climate.annualPrecipitation) * 100).toFixed(1)
           : '0.0';
-      const diurnal = (m.tempMax - m.tempMin).toFixed(1);
       const monthLabel = MONTH_FULL_NAMES[idx] || m.month;
-      const yearsLabel = `${m.validYearsTemp ?? 'N/D'}/${m.validYearsPrecip ?? 'N/D'}/${m.validYearsHumidity ?? 'N/D'}`;
+      const yearsLabel = `${m.validYearsTemp ?? 'N/D'}/${m.validYearsPrecip ?? 'N/D'}/${m.validYearsHumidity ?? 'N/D'}/${m.validYearsEt0 ?? 'N/D'}`;
       return [
         monthLabel,
         `${m.tempMax.toFixed(1)} °C`,
         `${m.tempAvg.toFixed(1)} °C`,
         `${m.tempMin.toFixed(1)} °C`,
-        `${diurnal} °C`,
         `${m.precipitationMm.toFixed(1)} mm`,
         `${pct}%`,
+        m.et0FaoMm !== null && m.et0FaoMm !== undefined ? `${m.et0FaoMm.toFixed(1)}` : 'N/D',
         yearsLabel,
       ];
     });
 
-    const meanDiurnal = (climate.annualMaxTemp - climate.annualMinTemp).toFixed(1);
     const summaryYears = meta?.validYearsByVariable
       ? `${meta.validYearsByVariable.temperature.min}-${meta.validYearsByVariable.temperature.max}/${meta.validYearsByVariable.precipitation.min}-${meta.validYearsByVariable.precipitation.max}/${
           meta.validYearsByVariable.humidity
             ? `${meta.validYearsByVariable.humidity.min}-${meta.validYearsByVariable.humidity.max}`
+            : 'N/D'
+        }/${
+          meta.validYearsByVariable.et0
+            ? `${meta.validYearsByVariable.et0.min}-${meta.validYearsByVariable.et0.max}`
             : 'N/D'
         }`
       : `${meta?.yearsCount ?? 'N/D'}`;
@@ -1053,9 +1433,11 @@ export async function exportClimateModuleToPdf300Dpi(
       `${climate.annualMaxTemp.toFixed(1)} °C`,
       `${climate.annualMeanTemp.toFixed(1)} °C`,
       `${climate.annualMinTemp.toFixed(1)} °C`,
-      `${meanDiurnal} °C`,
       `${climate.annualPrecipitation.toFixed(1)} mm`,
       '100.0%',
+      climate.annualEt0FaoMm !== null && climate.annualEt0FaoMm !== undefined
+        ? `${climate.annualEt0FaoMm.toFixed(1)}`
+        : 'N/D',
       summaryYears,
     ]);
 
@@ -1063,20 +1445,21 @@ export async function exportClimateModuleToPdf300Dpi(
       startY: y,
       margin: { left: margin, right: margin },
       theme: 'striped',
-      styles: { fontSize: 7.2, cellPadding: 1.8, halign: 'right', textColor: [30, 41, 59] },
+      styles: { fontSize: 7.0, cellPadding: 1.7, halign: 'right', textColor: [30, 41, 59] },
       headStyles: {
         fillColor: [15, 23, 42],
         textColor: 255,
         fontStyle: 'bold',
-        fontSize: 7.1,
+        fontSize: 6.9,
         halign: 'right',
       },
       columnStyles: {
-        0: { halign: 'left', fontStyle: 'bold', cellWidth: 28 },
+        0: { halign: 'left', fontStyle: 'bold', cellWidth: 26 },
         1: { textColor: [190, 18, 60] },
         2: { textColor: [180, 83, 9], fontStyle: 'bold' },
         3: { textColor: [3, 105, 161] },
-        5: { textColor: [29, 78, 216], fontStyle: 'bold' },
+        4: { textColor: [29, 78, 216], fontStyle: 'bold' },
+        6: { textColor: [15, 118, 110], fontStyle: 'bold' },
       },
       head: [
         [
@@ -1084,10 +1467,10 @@ export async function exportClimateModuleToPdf300Dpi(
           isEstimatedRange ? 'T. Máx Est.*' : 'T. Máx Media',
           'T. Media',
           isEstimatedRange ? 'T. Mín Est.*' : 'T. Mín Media',
-          'Amp. Diurna',
           'Precipitación',
           '% Anual',
-          'Años (T/P/HR)',
+          'ET₀ FAO-56 (mm)',
+          'Años (T/P/HR/ET₀)',
         ],
       ],
       body: monthlyRows,
@@ -1106,7 +1489,7 @@ export async function exportClimateModuleToPdf300Dpi(
 
     if (isEstimatedRange) {
       const merraNote =
-        '*Estimación derivada (NASA POWER / MERRA-2): Las columnas T. Máx Est. y T. Mín Est. son estimaciones derivadas simétricas calculadas a partir de T2M ± T2M_RANGE / 2; no representan promedios observados de temperaturas máximas y mínimas diarias.';
+        '*Estimación derivada (NASA POWER / MERRA-2): Las columnas T. Máx Est. y T. Mín Est. son estimaciones derivadas simétricas calculadas a partir de T2M ± T2M_RANGE / 2; no representan promedios observados de temperaturas máximas y mínimas diarias. ET₀ FAO-56 se reporta como N/D sin sustitución silenciosa.';
       const merraLines = doc.splitTextToSize(merraNote, contentWidth - 8);
       const merraH = merraLines.length * 3.5 + 6;
       ensureSpace(merraH + 4);
@@ -1122,10 +1505,10 @@ export async function exportClimateModuleToPdf300Dpi(
   }
 
   // ============================================================================
-  // SECCIÓN 5: COMPARACIÓN CLIMÁTICA CON ESTACIÓN DE REFERENCIA (CATÁLOGO INTERNO)
+  // SECCIÓN 8: COMPARACIÓN CLIMÁTICA CON ESTACIÓN DE REFERENCIA (CATÁLOGO INTERNO)
   // ============================================================================
   if (dv) {
-    drawSectionTitle('5. COMPARACIÓN CLIMÁTICA CON ESTACIÓN DE REFERENCIA (CATÁLOGO INTERNO)');
+    drawSectionTitle('8. COMPARACIÓN CLIMÁTICA CON ESTACIÓN DE REFERENCIA (CATÁLOGO INTERNO)');
 
     // Resumen categórico y cuantitativo (sin puntuaciones arbitrarias)
     const verdictLines = doc.splitTextToSize(dv.verdictDescription, contentWidth - 8);
@@ -1301,7 +1684,7 @@ export async function exportClimateModuleToPdf300Dpi(
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(100, 116, 139);
     doc.text(
-      'Análisis Territorial — Módulo Climatológico (300 DPI) · R. Gámez-Pastrana — Universidad Veracruzana · ERA5-Land / NASA POWER / SMN / UNAM',
+      'GEOINTEGRAL — Análisis Climatológico y Bioclimático (300 DPI) · R. Gámez-Pastrana — Universidad Veracruzana · Open-Meteo / NASA POWER / UNAM',
       margin,
       pageHeight - 6.8
     );
@@ -1321,5 +1704,5 @@ export async function exportClimateModuleToPdf300Dpi(
     .replace(/^_+|_+$/g, '')
     .toLowerCase();
 
-  doc.save(`informe_climatologico_300dpi_${safeName || 'sitio'}.pdf`);
+  doc.save(`informe_bioclimatico_300dpi_${safeName || 'sitio'}.pdf`);
 }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CloudSun,
   Droplets,
@@ -6,7 +6,6 @@ import {
   Calendar,
   Wind,
   Compass,
-  FileText,
   Layers,
   Sparkles,
   Info,
@@ -17,19 +16,113 @@ import {
   Satellite,
   AlertCircle,
   AlertTriangle,
-  Award
+  Award,
+  Globe,
+  Sun,
+  Scale,
+  ThermometerSun,
 } from 'lucide-react';
-import { ClimateData } from '../types';
+import { ClimateData, Coordinates } from '../types';
+import type { Et0Method, GlobalAridityV3Sample } from '../types/bioclimate';
 import { OUT_OF_MEXICO_GARCIA_NOTICE } from '../utils/climateAndElevation';
+import {
+  classifyKoppenGeiger,
+  computeAllEt0Methods,
+  computeAridityAnalysis,
+  computeClimaticWaterBalance,
+  computeOmbrothermicAnalysis,
+} from '../utils/bioclimate/bioclimateAnalysis';
 import { ClimogramChart } from './ClimogramChart';
+import { OmbrothermicDiagramsPanel } from './bioclimate/OmbrothermicDiagramsPanel';
+import { AridityPanel } from './bioclimate/AridityPanel';
+import { WaterBalancePanel } from './bioclimate/WaterBalancePanel';
+
+type ClimatePanelTab =
+  | 'classification'
+  | 'verification'
+  | 'climogram'
+  | 'ombrothermic'
+  | 'aridity'
+  | 'water_balance'
+  | 'normals';
 
 interface ClimatePanelProps {
   climate: ClimateData;
   localityName?: string;
+  coordinates?: Coordinates;
+  elevationMeters?: number | null;
+  selectedEt0Method?: Et0Method;
+  onSelectEt0Method?: (method: Et0Method) => void;
+  globalAriditySample?: GlobalAridityV3Sample | null;
+  onUpdateGlobalAriditySample?: (sample: GlobalAridityV3Sample | null) => void;
 }
 
-export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityName }) => {
-  const [activeTab, setActiveTab] = useState<'garcia' | 'verification' | 'climogram' | 'table'>('garcia');
+export const ClimatePanel: React.FC<ClimatePanelProps> = ({
+  climate,
+  localityName,
+  coordinates,
+  elevationMeters = null,
+  selectedEt0Method: controlledEt0Method,
+  onSelectEt0Method,
+  globalAriditySample: controlledGlobalSample,
+  onUpdateGlobalAriditySample,
+}) => {
+  const [activeTab, setActiveTab] = useState<ClimatePanelTab>('classification');
+  const [internalEt0Method, setInternalEt0Method] = useState<Et0Method>('open_meteo_fao');
+  const [internalGlobalSample, setInternalGlobalSample] = useState<GlobalAridityV3Sample | null>(
+    null
+  );
+
+  const selectedEt0Method = controlledEt0Method ?? internalEt0Method;
+  const handleSelectEt0Method = (method: Et0Method) => {
+    if (onSelectEt0Method) onSelectEt0Method(method);
+    else setInternalEt0Method(method);
+  };
+
+  const globalAriditySample =
+    controlledGlobalSample !== undefined ? controlledGlobalSample : internalGlobalSample;
+  const handleUpdateGlobalAriditySample = (sample: GlobalAridityV3Sample | null) => {
+    if (onUpdateGlobalAriditySample) onUpdateGlobalAriditySample(sample);
+    else setInternalGlobalSample(sample);
+  };
+
+  const safeCoords: Coordinates = coordinates ?? { lat: 19.4326, lng: -99.1332 };
+
+  const koppenGeiger = useMemo(() => {
+    if (climate.koppenGeiger) return climate.koppenGeiger;
+    if (climate.monthly.length !== 12) return null;
+    return classifyKoppenGeiger(climate.monthly, safeCoords.lat);
+  }, [climate.koppenGeiger, climate.monthly, safeCoords.lat]);
+
+  const ombrothermic = useMemo(() => {
+    if (climate.ombrothermic) return climate.ombrothermic;
+    if (climate.monthly.length !== 12) return null;
+    return computeOmbrothermicAnalysis(climate.monthly);
+  }, [climate.ombrothermic, climate.monthly]);
+
+  const et0Methods = useMemo(() => {
+    if (climate.et0Methods) return climate.et0Methods;
+    return computeAllEt0Methods(climate.monthly, safeCoords.lat, climate.sourceMetadata);
+  }, [climate.et0Methods, climate.monthly, safeCoords.lat, climate.sourceMetadata]);
+
+  const activeEt0Series = et0Methods[selectedEt0Method];
+
+  const aridity = useMemo(() => {
+    const src = climate.sourceMetadata;
+    const sourceDesc = src
+      ? `${src.providerName} (${src.modelId}, ${src.period})`
+      : 'Normales climatológicas activas';
+    return computeAridityAnalysis(
+      climate.monthly.length === 12 ? climate.annualPrecipitation : null,
+      climate.monthly.length === 12 ? climate.annualMeanTemp : null,
+      activeEt0Series,
+      sourceDesc
+    );
+  }, [climate.monthly.length, climate.annualPrecipitation, climate.annualMeanTemp, activeEt0Series, climate.sourceMetadata]);
+
+  const waterBalance = useMemo(() => {
+    return computeClimaticWaterBalance(climate.monthly, activeEt0Series);
+  }, [climate.monthly, activeEt0Series]);
 
   if (climate.status === 'loading') {
     return (
@@ -74,9 +167,9 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
 
   return (
     <div className="space-y-4">
-      {/* Contenedor Principal de Climatología */}
+      {/* Contenedor Principal de Climatología y Bioclimatología */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-100 gap-2 mb-4">
+        <div className="flex flex-col pb-3 border-b border-slate-100 gap-3 mb-4">
           <div className="flex items-center space-x-2.5">
             <div className="p-2 bg-amber-500/10 text-amber-600 rounded-xl border border-amber-500/20">
               <CloudSun className="w-5 h-5" />
@@ -84,8 +177,13 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
             <div>
               <div className="flex items-center space-x-2 flex-wrap gap-y-1">
                 <h2 className="text-sm font-bold text-slate-800 uppercase tracking-wide">
-                  Análisis Climatológico
+                  Análisis Climatológico y Bioclimático
                 </h2>
+                {koppenGeiger && (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono">
+                    Köppen-Geiger: {koppenGeiger.code}
+                  </span>
+                )}
                 <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                   Köppen Modificado E. García
                 </span>
@@ -97,41 +195,44 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                 )}
               </div>
               <p className="text-xs text-slate-500">
-                Clasificación adaptada para México, climograma interactivo y normales multi-anuales
+                Clasificación climática independiente, diagramas ombrotérmicos, índices de aridez, balance hídrico climático y normales OMM 1991–2020
               </p>
             </div>
           </div>
 
-          {/* Selector de Vistas / Pestañas */}
-          <div className="flex rounded-lg bg-slate-100 p-1 text-xs font-medium space-x-0.5 flex-wrap gap-y-1">
+          {/* Selector de Vistas / 7 Pestañas del Módulo Climatológico y Bioclimático */}
+          <div className="flex rounded-lg bg-slate-100 p-1 text-xs font-medium gap-1 flex-wrap">
             <button
-              id="tab-garcia-btn"
-              onClick={() => setActiveTab('garcia')}
-              className={`px-2.5 sm:px-3 py-1.5 rounded-md transition flex items-center space-x-1.5 ${
-                activeTab === 'garcia'
+              id="tab-classification-btn"
+              type="button"
+              onClick={() => setActiveTab('classification')}
+              className={`px-2.5 sm:px-3 py-1.5 rounded-md transition flex items-center space-x-1.5 cursor-pointer ${
+                activeTab === 'classification'
                   ? 'bg-white text-slate-900 shadow-xs font-bold'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-              <span>Clasif. Enriqueta García</span>
+              <span>Clasificación climática</span>
             </button>
             <button
               id="tab-verification-btn"
+              type="button"
               onClick={() => setActiveTab('verification')}
-              className={`px-2.5 sm:px-3 py-1.5 rounded-md transition flex items-center space-x-1.5 ${
+              className={`px-2.5 sm:px-3 py-1.5 rounded-md transition flex items-center space-x-1.5 cursor-pointer ${
                 activeTab === 'verification'
                   ? 'bg-white text-slate-900 shadow-xs font-bold'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <ShieldCheck className="w-3.5 h-3.5 text-blue-600" />
-              <span>Estación de Referencia</span>
+              <span>Estación de referencia</span>
             </button>
             <button
               id="tab-climogram-btn"
+              type="button"
               onClick={() => setActiveTab('climogram')}
-              className={`px-2.5 sm:px-3 py-1.5 rounded-md transition flex items-center space-x-1.5 ${
+              className={`px-2.5 sm:px-3 py-1.5 rounded-md transition flex items-center space-x-1.5 cursor-pointer ${
                 activeTab === 'climogram'
                   ? 'bg-white text-slate-900 shadow-xs font-bold'
                   : 'text-slate-600 hover:text-slate-900'
@@ -141,24 +242,109 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
               <span>Climograma</span>
             </button>
             <button
-              id="tab-table-btn"
-              onClick={() => setActiveTab('table')}
-              className={`px-2.5 sm:px-3 py-1.5 rounded-md transition flex items-center space-x-1.5 ${
-                activeTab === 'table'
+              id="tab-ombrothermic-btn"
+              type="button"
+              onClick={() => setActiveTab('ombrothermic')}
+              className={`px-2.5 sm:px-3 py-1.5 rounded-md transition flex items-center space-x-1.5 cursor-pointer ${
+                activeTab === 'ombrothermic'
+                  ? 'bg-white text-slate-900 shadow-xs font-bold'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Sun className="w-3.5 h-3.5 text-amber-600" />
+              <span>Ombrotérmico</span>
+            </button>
+            <button
+              id="tab-aridity-btn"
+              type="button"
+              onClick={() => setActiveTab('aridity')}
+              className={`px-2.5 sm:px-3 py-1.5 rounded-md transition flex items-center space-x-1.5 cursor-pointer ${
+                activeTab === 'aridity'
+                  ? 'bg-white text-slate-900 shadow-xs font-bold'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ThermometerSun className="w-3.5 h-3.5 text-orange-600" />
+              <span>Aridez</span>
+            </button>
+            <button
+              id="tab-water-balance-btn"
+              type="button"
+              onClick={() => setActiveTab('water_balance')}
+              className={`px-2.5 sm:px-3 py-1.5 rounded-md transition flex items-center space-x-1.5 cursor-pointer ${
+                activeTab === 'water_balance'
+                  ? 'bg-white text-slate-900 shadow-xs font-bold'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Scale className="w-3.5 h-3.5 text-teal-600" />
+              <span>Balance hídrico</span>
+            </button>
+            <button
+              id="tab-normals-btn"
+              type="button"
+              onClick={() => setActiveTab('normals')}
+              className={`px-2.5 sm:px-3 py-1.5 rounded-md transition flex items-center space-x-1.5 cursor-pointer ${
+                activeTab === 'normals'
                   ? 'bg-white text-slate-900 shadow-xs font-bold'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Calendar className="w-3.5 h-3.5 text-slate-500" />
-              <span>Normales (12M)</span>
+              <span>Normales climatológicas</span>
             </button>
           </div>
         </div>
 
-        {/* CONTENIDO DE PESTAÑA 1: CLASIFICACIÓN ENRIQUETA GARCÍA */}
-        {activeTab === 'garcia' && (
+        {/* CONTENIDO DE PESTAÑA 1: CLASIFICACIÓN CLIMÁTICA (KÖPPEN-GEIGER INTERNACIONAL + ENRIQUETA GARCÍA) */}
+        {activeTab === 'classification' && (
           <div className="space-y-4">
-            {/* Aviso territorial cuando el sitio está fuera de México */}
+            {/* Tarjeta Independiente 1: Clasificación Climática Internacional Köppen-Geiger */}
+            {koppenGeiger && (
+              <div className="p-4 rounded-xl bg-gradient-to-br from-indigo-50/70 via-slate-50 to-sky-50/50 border border-indigo-200/80 shadow-xs space-y-2">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center space-x-2 flex-wrap gap-y-1">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-indigo-900 bg-indigo-100 px-2.5 py-0.5 rounded-md border border-indigo-200">
+                        <Globe className="w-3 h-3" />
+                        Sistema Internacional Köppen-Geiger
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        {koppenGeiger.bibliographicReference} · Clasificación mundial independiente
+                      </span>
+                    </div>
+                    <div className="mt-2 flex items-baseline space-x-3 flex-wrap gap-y-1">
+                      <span className="text-2xl sm:text-3xl font-mono font-extrabold text-indigo-950 tracking-tight">
+                        {koppenGeiger.code}
+                      </span>
+                      <span className="text-sm sm:text-base font-semibold text-slate-800">
+                        {koppenGeiger.name}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1 leading-relaxed max-w-3xl">
+                      {koppenGeiger.description}
+                    </p>
+                  </div>
+                  <div className="shrink-0 bg-white/90 p-2.5 rounded-lg border border-indigo-200 text-[11px] space-y-0.5 font-mono text-slate-700">
+                    <div className="text-[10px] font-sans font-bold uppercase tracking-wider text-indigo-800">
+                      Grupo Principal
+                    </div>
+                    <div className="font-sans font-semibold text-slate-800">{koppenGeiger.mainGroupLabel}</div>
+                    <div>
+                      Umbral aridez P_th: <strong className="text-indigo-900">{koppenGeiger.aridityThresholdMm} mm</strong>
+                    </div>
+                    <div>
+                      Hemisferio: <strong>{koppenGeiger.hemisphere === 'N' ? 'Norte' : 'Sur'}</strong>
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[11px] text-indigo-950/80 pt-2 border-t border-indigo-200/60">
+                  <strong>Separación metodológica:</strong> Köppen-Geiger internacional y Köppen modificado por Enriqueta García son sistemas de clasificación climática independientes y no se fusionan ni sustituyen con los índices de aridez (De Martonne, Lang, UNEP), los cuales se consultan por separado en la pestaña <em>Aridez</em>.
+                </p>
+              </div>
+            )}
+
+            {/* Aviso territorial cuando el sitio está fuera de México (exclusivo para Enriqueta García) */}
             {isOutsideMexico && (
               <div
                 role="alert"
@@ -171,7 +357,7 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                       {OUT_OF_MEXICO_GARCIA_NOTICE}
                     </div>
                     <p className="text-[11px] text-rose-800 mt-1 leading-relaxed">
-                      El sistema Köppen modificado por Enriqueta García (UNAM / CONABIO / INEGI) fue calibrado exclusivamente para las condiciones geográficas y climáticas de la República Mexicana. La fórmula y parámetros mostrados a continuación corresponden únicamente a la evaluación algorítmica de las reglas sobre la serie de reanálisis del sitio y no tienen validez oficial fuera de México.
+                      El sistema Köppen modificado por Enriqueta García (UNAM / CONABIO / INEGI) fue calibrado exclusivamente para las condiciones geográficas y climáticas de la República Mexicana. La fórmula y parámetros mostrados a continuación corresponden únicamente a la evaluación algorítmica de las reglas sobre la serie de reanálisis del sitio y no tienen validez oficial fuera de México. Para sitios fuera de México, consulte la clasificación internacional <strong>Köppen-Geiger ({koppenGeiger?.code || 'N/D'})</strong> mostrada arriba.
                     </p>
                   </div>
                 </div>
@@ -642,12 +828,53 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
               climate={climate}
               stationNote={climate.stationNote || garcia?.stationSiteNote}
               localityName={localityName}
+              coordinates={safeCoords}
+              elevationMeters={elevationMeters}
             />
           </div>
         )}
 
-        {/* CONTENIDO DE PESTAÑA 4: TABLA DE NORMALES MENSUALES */}
-        {activeTab === 'table' && (
+        {/* CONTENIDO DE PESTAÑA 4: DIAGRAMAS E INDICADORES OMBROTÉRMICOS */}
+        {activeTab === 'ombrothermic' && ombrothermic && (
+          <OmbrothermicDiagramsPanel
+            climate={climate}
+            ombrothermic={ombrothermic}
+            localityName={localityName}
+            coordinates={safeCoords}
+            elevationMeters={elevationMeters}
+          />
+        )}
+
+        {/* CONTENIDO DE PESTAÑA 5: ÍNDICES DE ARIDEZ CLIMÁTICA */}
+        {activeTab === 'aridity' && (
+          <AridityPanel
+            climate={climate}
+            coordinates={safeCoords}
+            aridity={aridity}
+            et0Methods={et0Methods}
+            selectedEt0Method={selectedEt0Method}
+            onSelectEt0Method={handleSelectEt0Method}
+            globalAriditySample={globalAriditySample}
+            onUpdateGlobalAriditySample={handleUpdateGlobalAriditySample}
+          />
+        )}
+
+        {/* CONTENIDO DE PESTAÑA 6: BALANCE HÍDRICO CLIMÁTICO */}
+        {activeTab === 'water_balance' && (
+          <WaterBalancePanel
+            climate={climate}
+            waterBalance={waterBalance}
+            et0Methods={et0Methods}
+            selectedEt0Method={selectedEt0Method}
+            onSelectEt0Method={handleSelectEt0Method}
+            localityName={localityName}
+            coordinates={safeCoords}
+            elevationMeters={elevationMeters}
+          />
+        )}
+
+        {/* CONTENIDO DE PESTAÑA 7: TABLA DE NORMALES CLIMATOLÓGICAS (12 MESES) */}
+        {activeTab === 'normals' && (
           <div className="space-y-4">
             {/* Barra de metadatos de integridad de la normal */}
             {climate.sourceMetadata && (
@@ -667,7 +894,7 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                     <strong className="text-slate-900">Malla:</strong> {climate.sourceMetadata.spatialResolution}
                   </span>
                 </div>
-                <div className="flex items-center gap-3 font-mono text-[11px]">
+                <div className="flex items-center gap-3 font-mono text-[11px] flex-wrap">
                   {climate.sourceMetadata.gridElevationMeters !== null && (
                     <span className="text-slate-600">
                       Cota celda: <strong className="text-slate-900">{climate.sourceMetadata.gridElevationMeters} m</strong>
@@ -675,6 +902,14 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                   )}
                   <span className="text-slate-600">
                     HR Media: <strong className="text-blue-700">{climate.avgHumidity !== null ? `${climate.avgHumidity}%` : 'N/D'}</strong>
+                  </span>
+                  <span className="text-slate-600">
+                    ET₀ FAO-56:{' '}
+                    <strong className="text-teal-700">
+                      {climate.annualEt0FaoMm !== null && climate.annualEt0FaoMm !== undefined
+                        ? `${climate.annualEt0FaoMm.toFixed(1)} mm`
+                        : 'N/D'}
+                    </strong>
                   </span>
                 </div>
               </div>
@@ -698,7 +933,8 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                     </th>
                     <th className="px-3 py-2.5 text-right text-blue-700">Precip. (mm)</th>
                     <th className="px-3 py-2.5 text-right text-slate-600">% Anual</th>
-                    <th className="px-3 py-2.5 text-right text-slate-600">Años válidos (T/P/HR)</th>
+                    <th className="px-3 py-2.5 text-right text-teal-700">ET₀ FAO-56 (mm)</th>
+                    <th className="px-3 py-2.5 text-right text-slate-600">Años válidos (T/P/HR/ET₀)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-mono">
@@ -706,7 +942,7 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                     const percent = climate.annualPrecipitation > 0
                       ? ((m.precipitationMm / climate.annualPrecipitation) * 100).toFixed(1)
                       : '0.0';
-                    const yearsLabel = `${m.validYearsTemp ?? 'N/D'}/${m.validYearsPrecip ?? 'N/D'}/${m.validYearsHumidity ?? 'N/D'}`;
+                    const yearsLabel = `${m.validYearsTemp ?? 'N/D'}/${m.validYearsPrecip ?? 'N/D'}/${m.validYearsHumidity ?? 'N/D'}/${m.validYearsEt0 ?? 'N/D'}`;
                     return (
                       <tr key={m.month} className="hover:bg-slate-50/80 transition-colors">
                         <td className="px-3 py-2 font-sans font-medium text-slate-800">{m.month}</td>
@@ -715,22 +951,34 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
                         <td className="px-3 py-2 text-right text-sky-600 font-semibold">{m.tempMin.toFixed(1)}°</td>
                         <td className="px-3 py-2 text-right text-blue-700 font-bold">{m.precipitationMm.toFixed(1)}</td>
                         <td className="px-3 py-2 text-right text-slate-500">{percent}%</td>
+                        <td className="px-3 py-2 text-right text-teal-700 font-semibold">
+                          {m.et0FaoMm !== null && m.et0FaoMm !== undefined ? m.et0FaoMm.toFixed(1) : 'N/D'}
+                        </td>
                         <td className="px-3 py-2 text-right text-slate-500 text-[11px]">{yearsLabel}</td>
                       </tr>
                     );
                   })}
                   <tr className="bg-slate-50 font-bold border-t-2 border-slate-200">
-                    <td className="px-3 py-2.5 font-sans text-slate-900">Media Anual / Total Precip.</td>
+                    <td className="px-3 py-2.5 font-sans text-slate-900">Media Anual / Total</td>
                     <td className="px-3 py-2.5 text-right text-rose-700 font-mono">{climate.annualMaxTemp.toFixed(1)}°C</td>
                     <td className="px-3 py-2.5 text-right text-amber-800 font-mono">{climate.annualMeanTemp.toFixed(1)}°C</td>
                     <td className="px-3 py-2.5 text-right text-sky-800 font-mono">{climate.annualMinTemp.toFixed(1)}°C</td>
                     <td className="px-3 py-2.5 text-right text-blue-800 font-mono">{climate.annualPrecipitation.toFixed(1)} mm</td>
                     <td className="px-3 py-2.5 text-right text-slate-700">100.0%</td>
+                    <td className="px-3 py-2.5 text-right text-teal-800 font-mono">
+                      {climate.annualEt0FaoMm !== null && climate.annualEt0FaoMm !== undefined
+                        ? `${climate.annualEt0FaoMm.toFixed(1)} mm`
+                        : 'N/D'}
+                    </td>
                     <td className="px-3 py-2.5 text-right text-slate-600 text-[11px]">
                       {climate.sourceMetadata?.validYearsByVariable
                         ? `${climate.sourceMetadata.validYearsByVariable.temperature.min}–${climate.sourceMetadata.validYearsByVariable.temperature.max} / ${climate.sourceMetadata.validYearsByVariable.precipitation.min}–${climate.sourceMetadata.validYearsByVariable.precipitation.max} / ${
                             climate.sourceMetadata.validYearsByVariable.humidity
                               ? `${climate.sourceMetadata.validYearsByVariable.humidity.min}–${climate.sourceMetadata.validYearsByVariable.humidity.max}`
+                              : 'N/D'
+                          } / ${
+                            climate.sourceMetadata.validYearsByVariable.et0
+                              ? `${climate.sourceMetadata.validYearsByVariable.et0.min}–${climate.sourceMetadata.validYearsByVariable.et0.max}`
                               : 'N/D'
                           }`
                         : `${climate.sourceMetadata?.yearsCount ?? 'N/D'} años`}
@@ -742,7 +990,7 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({ climate, localityNam
 
             {climate.sourceMetadata?.tempRangeMethod === 'diurnal_range_derived' && (
               <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-                <strong>*Estimación derivada (NASA POWER / MERRA-2):</strong> Los valores de temperatura máxima y mínima media mostrados con NASA POWER son <strong>estimaciones derivadas simétricas</strong> calculadas a partir de la temperatura media mensual (<code className="font-mono">T2M</code>) y la amplitud térmica diurna media (<code className="font-mono">T2M ± T2M_RANGE / 2</code>); no son observaciones directas de temperaturas máximas/mínimas diarias.
+                <strong>*Estimación derivada (NASA POWER / MERRA-2):</strong> Los valores de temperatura máxima y mínima media mostrados con NASA POWER son <strong>estimaciones derivadas simétricas</strong> calculadas a partir de la temperatura media mensual (<code className="font-mono">T2M</code>) y la amplitud térmica diurna media (<code className="font-mono">T2M ± T2M_RANGE / 2</code>); no son observaciones directas de temperaturas máximas/mínimas diarias. Asimismo, la serie directa <code className="font-mono">ET₀ FAO-56</code> de Open-Meteo se reporta como <strong>N/D</strong> sin sustitución silenciosa; puede evaluarse Thornthwaite o Hargreaves-Samani en las pestañas <em>Aridez</em> y <em>Balance hídrico</em>.
               </div>
             )}
 

@@ -34,6 +34,8 @@ import type {
   GlofasDischargeData,
   HydroOverlayConfig,
   LocalHydroNetworkSummary,
+  UserHydroLayerCategory,
+  UserHydroVectorLayersMap,
   UserImportedHydroLayer,
 } from '../types/hydrology';
 import { getHydroWmsLayerById } from '../data/conaguaRegions';
@@ -45,6 +47,8 @@ export interface LeafletHydrologyOverlayProps {
   dischargeData: GlofasDischargeData;
   searchRadiusKm: number;
   overlayConfig: HydroOverlayConfig;
+  userVectorLayers?: UserHydroVectorLayersMap;
+  userVectorLayerVisibility?: Record<UserHydroLayerCategory, boolean>;
   importedLayer: UserImportedHydroLayer | null;
   fitBoundsTarget?: MapFitBoundsRequest | null;
 }
@@ -1378,7 +1382,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       }).addTo(group);
     }
 
-    // 3. Red hidrográfica local (OSM Overpass — tramos recortados destacados dentro del radio)
+    // 3. Red hidrográfica local (tramos recortados destacados dentro del radio)
     if (
       cfg.showOsmWaterways &&
       hydrologyProps.networkData &&
@@ -1403,7 +1407,9 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
               : w.kind === 'ditch'
                 ? 1.5
                 : 2.2;
-        const popupHtml = `<strong>${escapeHtmlSafe(w.name)}</strong><br/>Tipo: ${escapeHtmlSafe(w.kindLabel)}<br/>Long. en círculo: <strong>${w.lengthInsideCircleKm} km</strong> (tramo OSM: ${w.totalOsmWayLengthKm} km)<br/>Dist. mín. segmento: ${w.distanceKm === 0 ? '0 km (atraviesa el punto)' : `${w.distanceKm} km (${escapeHtmlSafe(w.bearingCompass)})`}`;
+        const strahlerLine =
+          w.strahlerOrder !== undefined ? `<br/>Orden Strahler: ${w.strahlerOrder}` : '';
+        const popupHtml = `<strong>${escapeHtmlSafe(w.name)}</strong><br/>Tipo: ${escapeHtmlSafe(w.kindLabel)}${strahlerLine}<br/>Long. en círculo: <strong>${w.lengthInsideCircleKm} km</strong> (tramo completo: ${w.totalOsmWayLengthKm} km)<br/>Dist. mín. segmento: ${w.distanceKm === 0 ? '0 km (atraviesa el punto)' : `${w.distanceKm} km (${escapeHtmlSafe(w.bearingCompass)})`}<br/>Fuente: ${escapeHtmlSafe(w.source)}`;
 
         // Referencia tenue del tramo completo fuera del círculo
         if (w.totalOsmWayLengthKm > w.lengthInsideCircleKm + 0.05) {
@@ -1433,7 +1439,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       }
     }
 
-    // 4. Cuerpos de agua, humedales, lagos, lagunas y presas (OSM Overpass — multipolígonos con islas + cortinas lineales)
+    // 4. Cuerpos de agua, humedales, lagos, lagunas y presas (multipolígonos con islas + cortinas lineales)
     if (
       cfg.showOsmWaterBodies &&
       hydrologyProps.networkData &&
@@ -1452,7 +1458,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
           wb.areaHa !== null
             ? `<br/>Área neta: ${wb.areaHa.toLocaleString('es-MX')} ha${wb.islandCount > 0 ? ` (−${wb.holesAreaHa.toLocaleString('es-MX')} ha en ${wb.islandCount} isla${wb.islandCount > 1 ? 's' : ''})` : ''}`
             : ''
-        }<br/>Dist. perímetro: ${wb.distanceToPerimeterKm === 0 ? '0 km (dentro)' : `${wb.distanceToPerimeterKm} km (${escapeHtmlSafe(wb.bearingCompass)})`}<br/>Dist. centro: ${wb.distanceToCenterKm} km`;
+        }<br/>Dist. perímetro: ${wb.distanceToPerimeterKm === 0 ? '0 km (dentro)' : `${wb.distanceToPerimeterKm} km (${escapeHtmlSafe(wb.bearingCompass)})`}<br/>Dist. centro: ${wb.distanceToCenterKm} km<br/>Fuente: ${escapeHtmlSafe(wb.source)}`;
 
         if (wb.polygons.length > 0) {
           for (const part of wb.polygons) {
@@ -1487,8 +1493,128 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       }
     }
 
-    // 5. Capa vectorial local importada por el usuario (GeoJSON / KML)
-    if (hydrologyProps.importedLayer) {
+    // 4b. Cuenca alternativa (HydroBASINS / INEGI / archivo vectorial local)
+    if (
+      cfg.showBasinPolygon &&
+      hydrologyProps.networkData?.hydroBasinsMatch &&
+      hydrologyProps.networkData.hydroBasinsMatch.polygons.length > 0
+    ) {
+      const hb = hydrologyProps.networkData.hydroBasinsMatch;
+      const hbPopup = `<strong>${escapeHtmlSafe(hb.name)}</strong><br/>Fuente: ${escapeHtmlSafe(hb.sourceLabel)}<br/>ID cuenca: ${escapeHtmlSafe(hb.basinId)}${
+        hb.pfafId ? `<br/>Código Pfafstetter: ${escapeHtmlSafe(hb.pfafId)}` : ''
+      }${hb.subAreaKm2 !== null ? `<br/>Área subcuenca: ${hb.subAreaKm2.toLocaleString('es-MX')} km²` : ''}`;
+      for (const polyRingsLngLat of hb.polygons) {
+        const ringsLatLng = polyRingsLngLat.map((ring) =>
+          ring.map(([lng, lat]) => [lat, lng] as [number, number])
+        );
+        const poly = L.polygon(ringsLatLng, {
+          color: '#4f46e5',
+          weight: 2.2,
+          dashArray: '6, 4',
+          fillColor: '#6366f1',
+          fillOpacity: 0.08,
+        });
+        poly.bindPopup(hbPopup);
+        poly.addTo(group);
+      }
+    }
+
+    // 5. Capas vectoriales locales subidas por el usuario (Cuencas, Subcuencas, Red hídrica y Cuerpos de agua)
+    const userLayersMap = hydrologyProps.userVectorLayers;
+    const userVisibility = hydrologyProps.userVectorLayerVisibility;
+    const hasCategorizedLayers =
+      userLayersMap && Object.values(userLayersMap).some((l) => Boolean(l));
+
+    if (hasCategorizedLayers && userLayersMap) {
+      const categoryConfigs: Array<{
+        key: UserHydroLayerCategory;
+        label: string;
+        color: string;
+        fillColor: string;
+        weight: number;
+        fillOpacity: number;
+        dashArray?: string;
+      }> = [
+        {
+          key: 'basins',
+          label: 'Cuencas (usuario)',
+          color: '#4338ca',
+          fillColor: '#6366f1',
+          weight: 2.6,
+          fillOpacity: 0.1,
+          dashArray: '8, 4',
+        },
+        {
+          key: 'subbasins',
+          label: 'Subcuencas (usuario)',
+          color: '#7c3aed',
+          fillColor: '#8b5cf6',
+          weight: 2.0,
+          fillOpacity: 0.12,
+          dashArray: '5, 4',
+        },
+        {
+          key: 'waterBodies',
+          label: 'Cuerpos de agua (usuario)',
+          color: '#0e7490',
+          fillColor: '#06b6d4',
+          weight: 2.0,
+          fillOpacity: 0.32,
+        },
+        {
+          key: 'waterways',
+          label: 'Red hídrica (usuario)',
+          color: '#1d4ed8',
+          fillColor: '#3b82f6',
+          weight: 2.4,
+          fillOpacity: 0.2,
+        },
+      ];
+
+      for (const catCfg of categoryConfigs) {
+        const layerData = userLayersMap[catCfg.key];
+        if (!layerData) continue;
+        if (userVisibility && userVisibility[catCfg.key] === false) continue;
+
+        const userGeo = L.geoJSON(layerData.geojson, {
+          style: () => ({
+            color: catCfg.color,
+            weight: catCfg.weight,
+            opacity: 0.92,
+            fillColor: catCfg.fillColor,
+            fillOpacity: catCfg.fillOpacity,
+            dashArray: catCfg.dashArray,
+          }),
+          pointToLayer: (_feat, latlng) =>
+            L.circleMarker(latlng, {
+              radius: 5.5,
+              color: '#ffffff',
+              weight: 1.8,
+              fillColor: catCfg.color,
+              fillOpacity: 0.95,
+            }),
+          onEachFeature: (feature, layer) => {
+            const props = feature.properties as Record<string, unknown> | null;
+            const header = `<div style="font-weight:700;color:${catCfg.color};margin-bottom:3px;">${escapeHtmlSafe(catCfg.label)} · ${escapeHtmlSafe(layerData.fileName)}</div>`;
+            if (!props) {
+              layer.bindPopup(header);
+              return;
+            }
+            const entries = Object.entries(props)
+              .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
+              .slice(0, 8);
+            const body = entries
+              .map(
+                ([k, v]) =>
+                  `<strong>${escapeHtmlSafe(k)}:</strong> ${escapeHtmlSafe(String(v))}`
+              )
+              .join('<br/>');
+            layer.bindPopup(body ? `${header}${body}` : header);
+          },
+        });
+        userGeo.addTo(group);
+      }
+    } else if (hydrologyProps.importedLayer) {
       const userGeo = L.geoJSON(hydrologyProps.importedLayer.geojson, {
         style: () => ({
           color: '#7c3aed',
@@ -1544,6 +1670,8 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     hydrologyProps?.overlayConfig.showOsmWaterBodies,
     hydrologyProps?.overlayConfig.showSearchRadius,
     hydrologyProps?.overlayConfig.showGlofasCell,
+    hydrologyProps?.userVectorLayers,
+    hydrologyProps?.userVectorLayerVisibility,
     hydrologyProps?.importedLayer,
     center.lat,
     center.lng,
