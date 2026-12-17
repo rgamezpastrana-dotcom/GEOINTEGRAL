@@ -28,6 +28,7 @@ export interface ClimatePdfMapContext {
   viewport: MapViewportSnapshot;
   mapType: OpenBasemapId;
   selectedLocality?: NearbyLocality | null;
+  labelsConfig?: import('../types/labels').GeographicLabelsConfig;
 }
 
 export interface ClimatePdfBioclimateContext {
@@ -575,7 +576,7 @@ export async function exportClimateModuleToPdf300Dpi(
   report: LocationReport,
   mapContext?: ClimatePdfMapContext,
   bioclimateContext?: ClimatePdfBioclimateContext
-): Promise<void> {
+): Promise<{ labelsWarning?: string }> {
   const climate = report.climate;
   const garcia = climate.garcia;
   const dv = climate.doubleVerification;
@@ -622,6 +623,7 @@ export async function exportClimateModuleToPdf300Dpi(
     attribution: string;
     basemapLabel: string;
     licenseNote?: string;
+    labelsWarning?: string;
   } | null = null;
 
   if (mapContext) {
@@ -632,6 +634,7 @@ export async function exportClimateModuleToPdf300Dpi(
       report,
       selectedLocality: mapContext.selectedLocality,
       terrestrialRoute: report.terrestrialRoute,
+      labelsConfig: mapContext.labelsConfig,
     });
   }
 
@@ -1705,4 +1708,5 @@ export async function exportClimateModuleToPdf300Dpi(
     .toLowerCase();
 
   doc.save(`informe_bioclimatico_300dpi_${safeName || 'sitio'}.pdf`);
+  return { labelsWarning: renderedMap?.labelsWarning };
 }

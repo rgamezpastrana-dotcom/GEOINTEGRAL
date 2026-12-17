@@ -10,8 +10,48 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
   </head>
-  <body>
-    <div id="root"></div>
+  <body style="margin:0;background:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;">
+    <div id="root">
+      <div id="boot-loader" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;color:#334155;">
+        <div style="max-width:420px;width:100%;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:20px 24px;text-align:center;box-shadow:0 1px 3px rgba(15,23,42,0.06);">
+          <div style="font-weight:700;font-size:15px;color:#0f172a;margin-bottom:6px;">Cargando GEOINTEGRAL…</div>
+          <div id="boot-status" style="font-size:12px;color:#64748b;">Inicializando módulos cartográficos y bioclimáticos.</div>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        function showBootError(msg) {
+          var loader = document.getElementById('boot-loader');
+          if (!loader) return;
+          var status = document.getElementById('boot-status');
+          if (status) {
+            status.style.color = '#b91c1c';
+            status.textContent = 'Error al cargar la aplicación: ' + msg;
+          }
+          if (!document.getElementById('boot-reload-btn')) {
+            var btn = document.createElement('button');
+            btn.id = 'boot-reload-btn';
+            btn.type = 'button';
+            btn.textContent = 'Recargar aplicación';
+            btn.style.cssText = 'margin-top:12px;padding:8px 14px;border-radius:8px;border:none;background:#059669;color:#fff;font-size:12px;font-weight:600;cursor:pointer;';
+            btn.onclick = function () { window.location.reload(); };
+            loader.firstElementChild.appendChild(btn);
+          }
+        }
+        window.addEventListener('error', function (ev) {
+          if (document.getElementById('boot-loader')) {
+            showBootError((ev && ev.message) || 'Fallo al cargar un módulo JavaScript.');
+          }
+        });
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (document.getElementById('boot-loader')) {
+            var reason = ev && ev.reason ? (ev.reason.message || String(ev.reason)) : 'Error asíncrono de arranque.';
+            showBootError(reason);
+          }
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

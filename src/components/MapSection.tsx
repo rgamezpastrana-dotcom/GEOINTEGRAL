@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import {
   Layers,
   MapPin,
@@ -16,10 +16,18 @@ import {
   Info,
   Box,
   Map as MapIcon,
+  Maximize2,
   Check,
+  Tag,
   Undo2,
+  Settings2,
 } from 'lucide-react';
 import { Coordinates, LocationReport, NearbyLocality, OpenBasemapId, TerrestrialRoute } from '../types';
+import {
+  GeographicLabelsConfig,
+  clampLabelsConfig,
+  createDefaultGeographicLabelsConfig,
+} from '../types/labels';
 import { OPEN_BASEMAPS, getBasemapDefinition } from '../config/basemaps';
 import { HYPSOMETRIC_CSS_GRADIENT } from '../utils/hypsometricRenderer';
 import {
@@ -28,6 +36,7 @@ import {
   type LeafletReliefOverlayProps,
 } from './LeafletMap';
 import { Terrain3DMap } from './terrain/Terrain3DMap';
+import { LabelsSettingsPopover } from './LabelsSettingsPopover';
 import type { MapViewportSnapshot } from '../utils/exportMapPng';
 import { MAIN_MAP_CONTAINER_ID } from '../hooks/useReliefAnalysis';
 import type {
@@ -58,6 +67,13 @@ interface MapSectionProps {
   report?: LocationReport | null;
   mapType: OpenBasemapId;
   onMapTypeChange: (basemap: OpenBasemapId) => void;
+  labelsConfig?: GeographicLabelsConfig;
+  onToggleLabelsOverlay?: (next: boolean) => void;
+  onChangeLabelsConfig?: (updater: (prev: GeographicLabelsConfig) => GeographicLabelsConfig) => void;
+  onResetLabelsConfig?: () => void;
+  labelsNotice?: string | null;
+  onDismissLabelsNotice?: () => void;
+  onLabelsError?: (message: string) => void;
   viewportRef: React.MutableRefObject<MapViewportSnapshot>;
   onViewportChange?: (view: MapViewportSnapshot) => void;
   reliefProps?: MapSectionReliefProps;
@@ -77,6 +93,13 @@ export const MapSection: React.FC<MapSectionProps> = ({
   report,
   mapType,
   onMapTypeChange,
+  labelsConfig,
+  onToggleLabelsOverlay,
+  onChangeLabelsConfig,
+  onResetLabelsConfig,
+  labelsNotice,
+  onDismissLabelsNotice,
+  onLabelsError,
   viewportRef,
   onViewportChange,
   reliefProps,
@@ -84,6 +107,68 @@ export const MapSection: React.FC<MapSectionProps> = ({
 }) => {
   const [isCrosshairActive, setIsCrosshairActive] = useState(true);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [internalLabelsConfig, setInternalLabelsConfig] = useState<GeographicLabelsConfig>(() =>
+    createDefaultGeographicLabelsConfig(false)
+  );
+  const [internalLabelsNotice, setInternalLabelsNotice] = useState<string | null>(null);
+  const [showLabelsSettings, setShowLabelsSettings] = useState(false);
+
+  const activeLabelsConfig = labelsConfig ?? internalLabelsConfig;
+  const labelsOverlayActive = activeLabelsConfig.enabled;
+  const activeLabelsNotice = labelsNotice !== undefined ? labelsNotice : internalLabelsNotice;
+
+  const setLabelsOverlayActive = useCallback(
+    (next: boolean) => {
+      if (onToggleLabelsOverlay) {
+        onToggleLabelsOverlay(next);
+      } else {
+        if (next) setInternalLabelsNotice(null);
+        setInternalLabelsConfig((prev) => ({ ...prev, enabled: next }));
+      }
+    },
+    [onToggleLabelsOverlay]
+  );
+
+  const handleLabelsConfigChange = useCallback(
+    (updater: (prev: GeographicLabelsConfig) => GeographicLabelsConfig) => {
+      if (onChangeLabelsConfig) {
+        onChangeLabelsConfig(updater);
+      } else {
+        setInternalLabelsNotice(null);
+        setInternalLabelsConfig((prev) => clampLabelsConfig(updater(prev)));
+      }
+    },
+    [onChangeLabelsConfig]
+  );
+
+  const handleResetLabels = useCallback(() => {
+    if (onResetLabelsConfig) {
+      onResetLabelsConfig();
+    } else {
+      setInternalLabelsNotice(null);
+      setInternalLabelsConfig((prev) => createDefaultGeographicLabelsConfig(prev.enabled));
+    }
+  }, [onResetLabelsConfig]);
+
+  const handleLabelsLoadError = useCallback(
+    (msg: string) => {
+      if (onLabelsError) {
+        onLabelsError(msg);
+      } else {
+        setInternalLabelsConfig((prev) => ({ ...prev, enabled: false }));
+        setInternalLabelsNotice(msg);
+      }
+    },
+    [onLabelsError]
+  );
+
+  const dismissLabelsNotice = useCallback(() => {
+    if (onDismissLabelsNotice) {
+      onDismissLabelsNotice();
+    } else {
+      setInternalLabelsNotice(null);
+    }
+  }, [onDismissLabelsNotice]);
 
   // Estado y configuración de exportación PNG a 300 DPI
   const [showExportPanel, setShowExportPanel] = useState(false);
@@ -94,6 +179,15 @@ export const MapSection: React.FC<MapSectionProps> = ({
   const [exportMetadata, setExportMetadata] = useState(true);
   const [exportGridFormat, setExportGridFormat] = useState<'dms' | 'dd'>('dms');
   const [exportDpi, setExportDpi] = useState<300 | 600>(300);
+  const [is3DFullscreen, setIs3DFullscreen] = useState(false);
+
+  const is3DActive = Boolean(reliefProps && reliefProps.viewMode === '3d');
+
+  useEffect(() => {
+    if (!is3DActive && is3DFullscreen) {
+      setIs3DFullscreen(false);
+    }
+  }, [is3DActive, is3DFullscreen]);
 
   const handleViewChange = useCallback(
     (view: MapViewportSnapshot) => {
@@ -127,7 +221,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
 
       if (hasThematicRelief && reliefProps) {
         const { exportReliefMapToPng300Dpi } = await import('../utils/terrain/terrainExports');
-        await exportReliefMapToPng300Dpi({
+        const reliefRes = await exportReliefMapToPng300Dpi({
           viewport: viewportRef.current,
           selectedPoint: center,
           mapType: targetBasemap,
@@ -141,10 +235,14 @@ export const MapSection: React.FC<MapSectionProps> = ({
           showScaleAndMetadata: exportMetadata,
           gridFormat: exportGridFormat,
           dpi: exportDpi,
+          labelsConfig: activeLabelsConfig,
         });
+        if (reliefRes?.labelsWarning) {
+          setFallbackNotice(reliefRes.labelsWarning);
+        }
       } else if (hydrologyProps?.isHydrologyModuleActive) {
         const { exportHydrologyMapPng300Dpi } = await import('../utils/hydrology/exportHydrologyMap');
-        const { wmsCorsNotice } = await exportHydrologyMapPng300Dpi({
+        const { wmsCorsNotice, labelsWarning } = await exportHydrologyMapPng300Dpi({
           coordinates: center,
           localityName: report?.localityName || 'Sitio de estudio',
           viewport: viewportRef.current,
@@ -155,13 +253,15 @@ export const MapSection: React.FC<MapSectionProps> = ({
           overlayConfig: hydrologyProps.overlayConfig,
           userVectorLayers: hydrologyProps.userVectorLayers,
           importedLayer: hydrologyProps.importedLayer,
+          labelsConfig: activeLabelsConfig,
         });
-        if (wmsCorsNotice) {
-          setFallbackNotice(wmsCorsNotice);
+        const notice = [wmsCorsNotice, labelsWarning].filter(Boolean).join(' ');
+        if (notice) {
+          setFallbackNotice(notice);
         }
       } else {
         const { exportMapToPng300Dpi } = await import('../utils/exportMapPng');
-        await exportMapToPng300Dpi({
+        const mapRes = await exportMapToPng300Dpi({
           viewport: viewportRef.current,
           selectedPoint: center,
           mapType: targetBasemap,
@@ -173,7 +273,11 @@ export const MapSection: React.FC<MapSectionProps> = ({
           showScaleAndMetadata: exportMetadata,
           gridFormat: exportGridFormat,
           dpi: exportDpi,
+          labelsConfig: activeLabelsConfig,
         });
+        if (mapRes?.labelsWarning) {
+          setFallbackNotice(mapRes.labelsWarning);
+        }
       }
       setShowExportPanel(false);
     } catch (err: unknown) {
@@ -237,43 +341,113 @@ export const MapSection: React.FC<MapSectionProps> = ({
             ))}
           </div>
 
-          {/* Selector de vista 2D (Leaflet) / 3D (MapLibre Terreno) */}
-          {reliefProps && reliefProps.isReliefModuleActive && (
-            <div
-              className="flex rounded-lg bg-slate-200/80 p-0.5 font-medium text-[11px] gap-0.5"
-              role="group"
-              aria-label="Modo de visualización del mapa"
-            >
-              <button
-                type="button"
-                onClick={() => reliefProps.onViewModeChange('2d')}
-                aria-pressed={reliefProps.viewMode === '2d'}
-                className={`px-2 py-1 rounded-md flex items-center gap-1 transition whitespace-nowrap ${
-                  reliefProps.viewMode === '2d'
-                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-                title="Vista cartográfica 2D (Leaflet)"
+          {/* Selector de vista 2D (Leaflet) / 3D (MapLibre Terreno) y acceso directo a Visor 3D completo */}
+          {reliefProps && (
+            <div className="flex items-center gap-1.5">
+              <div
+                className="flex rounded-lg bg-slate-200/80 p-0.5 font-medium text-[11px] gap-0.5"
+                role="group"
+                aria-label="Modo de visualización del mapa"
               >
-                <MapIcon className="w-3 h-3" />
-                <span>2D</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIs3DFullscreen(false);
+                    reliefProps.onViewModeChange('2d');
+                  }}
+                  aria-pressed={reliefProps.viewMode === '2d'}
+                  className={`px-2 py-1 rounded-md flex items-center gap-1 transition whitespace-nowrap ${
+                    reliefProps.viewMode === '2d'
+                      ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                  title="Vista cartográfica 2D (Leaflet)"
+                >
+                  <MapIcon className="w-3 h-3" />
+                  <span>2D</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => reliefProps.onViewModeChange('3d')}
+                  aria-pressed={reliefProps.viewMode === '3d'}
+                  className={`px-2 py-1 rounded-md flex items-center gap-1 transition whitespace-nowrap ${
+                    reliefProps.viewMode === '3d'
+                      ? 'bg-slate-900 text-white shadow-xs font-semibold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                  title="Visualización tridimensional del relieve (MapLibre GL JS)"
+                >
+                  <Box className="w-3 h-3" />
+                  <span>3D</span>
+                </button>
+              </div>
               <button
+                id="toolbar-open-3d-fullscreen-btn"
                 type="button"
-                onClick={() => reliefProps.onViewModeChange('3d')}
-                aria-pressed={reliefProps.viewMode === '3d'}
-                className={`px-2 py-1 rounded-md flex items-center gap-1 transition whitespace-nowrap ${
-                  reliefProps.viewMode === '3d'
-                    ? 'bg-slate-900 text-white shadow-xs font-semibold'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-                title="Visualización tridimensional del relieve (MapLibre GL JS)"
+                onClick={() => {
+                  if (reliefProps.viewMode !== '3d') {
+                    reliefProps.onViewModeChange('3d');
+                  }
+                  setIs3DFullscreen(true);
+                }}
+                className="px-2 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-900 hover:text-white hover:border-slate-900 text-slate-700 text-[11px] font-semibold flex items-center gap-1 transition whitespace-nowrap"
+                title="Abrir el visor 3D en pantalla completa con opción de descarga PNG"
               >
-                <Box className="w-3 h-3" />
-                <span>3D</span>
+                <Maximize2 className="w-3 h-3 text-emerald-600" />
+                <span>Visor 3D completo</span>
               </button>
             </div>
           )}
+
+          {/* Botón para superponer capa vectorial de etiquetas OpenFreeMap y panel de configuración */}
+          <div className="relative flex items-center">
+            <button
+              id="toggle-labels-overlay-btn"
+              type="button"
+              onClick={() => setLabelsOverlayActive(!labelsOverlayActive)}
+              aria-pressed={labelsOverlayActive}
+              className={`px-2 py-1 rounded-l-lg border text-[11px] font-semibold flex items-center gap-1 transition whitespace-nowrap ${
+                labelsOverlayActive
+                  ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+              title="Activar o desactivar la capa vectorial de etiquetas geográficas (OpenFreeMap) sobre todas las capas temáticas"
+            >
+              <Tag className="w-3 h-3" />
+              <span>Etiquetas</span>
+            </button>
+            <button
+              id="labels-settings-btn"
+              type="button"
+              data-labels-settings-trigger="true"
+              onClick={() => {
+                setShowExportPanel(false);
+                setShowLabelsSettings((prev) => !prev);
+              }}
+              aria-expanded={showLabelsSettings}
+              aria-haspopup="dialog"
+              aria-label="Configurar capa de etiquetas geográficas"
+              title="Configurar categorías, tamaño, opacidad, halo y contraste de las etiquetas"
+              className={`px-1.5 py-1 rounded-r-lg border-y border-r text-[11px] transition flex items-center justify-center ${
+                showLabelsSettings
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : labelsOverlayActive
+                    ? 'bg-emerald-700 text-emerald-50 border-emerald-700 hover:bg-emerald-800'
+                    : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+            </button>
+
+            <LabelsSettingsPopover
+              isOpen={showLabelsSettings}
+              onClose={() => setShowLabelsSettings(false)}
+              config={activeLabelsConfig}
+              onChange={handleLabelsConfigChange}
+              onReset={handleResetLabels}
+              align="right"
+            />
+          </div>
 
           <button
             type="button"
@@ -384,6 +558,19 @@ export const MapSection: React.FC<MapSectionProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  <label className="flex items-center justify-between cursor-pointer select-none">
+                    <span className="flex items-center gap-2 text-slate-700 font-medium">
+                      <Tag className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Capa de etiquetas (toponimia)</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={labelsOverlayActive}
+                      onChange={(e) => setLabelsOverlayActive(e.target.checked)}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                  </label>
 
                   <label className="flex items-center justify-between cursor-pointer select-none">
                     <span className="flex items-center gap-2 text-slate-700 font-medium">
@@ -507,6 +694,27 @@ export const MapSection: React.FC<MapSectionProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Aviso discreto si falla la carga de la capa de etiquetas OpenFreeMap */}
+      {activeLabelsNotice && (
+        <div
+          role="status"
+          className="bg-slate-100 border-b border-slate-200 px-4 py-2 text-[11px] text-slate-700 flex items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2">
+            <Info className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <span>{activeLabelsNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={dismissLabelsNotice}
+            className="text-slate-500 hover:text-slate-900 font-bold px-1"
+            aria-label="Cerrar aviso de etiquetas"
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {/* Aviso no intrusivo de recuperación automática de mapa base */}
       {fallbackNotice && (
@@ -638,11 +846,13 @@ export const MapSection: React.FC<MapSectionProps> = ({
         id={MAIN_MAP_CONTAINER_ID}
         className="relative w-full aspect-video bg-slate-100 scroll-mt-4"
       >
-        {reliefProps && reliefProps.isReliefModuleActive && reliefProps.viewMode === '3d' ? (
+        {is3DActive && reliefProps ? (
           <Terrain3DMap
             center={center}
             initialZoom={viewportRef.current.zoom}
             mapType={mapType}
+            onMapTypeChange={handleSelectBasemap}
+            localityName={report?.localityName || null}
             sourceType={reliefProps.sourceType}
             localDem={reliefProps.localDem}
             layerConfig={reliefProps.layerConfig}
@@ -658,14 +868,28 @@ export const MapSection: React.FC<MapSectionProps> = ({
             onFitBoundsError={reliefProps.onFitBoundsError}
             onThematicStatusChange={reliefProps.onThematicStatusChange}
             onMapClick={(coord) => {
-              if (reliefProps.activeTool !== 'point' && reliefProps.onReliefMapClick) {
+              if (
+                reliefProps.isReliefModuleActive &&
+                reliefProps.activeTool !== 'point' &&
+                reliefProps.onReliefMapClick
+              ) {
                 reliefProps.onReliefMapClick(coord);
               } else {
                 onCoordinatesChange(coord);
               }
             }}
             onViewChange={handleViewChange}
-            onExit3D={() => reliefProps.onViewModeChange('2d')}
+            onExit3D={() => {
+              setIs3DFullscreen(false);
+              reliefProps.onViewModeChange('2d');
+            }}
+            isFullscreen={is3DFullscreen}
+            onToggleFullscreen={setIs3DFullscreen}
+            labelsConfig={activeLabelsConfig}
+            onToggleLabelsOverlay={setLabelsOverlayActive}
+            onChangeLabelsConfig={handleLabelsConfigChange}
+            onResetLabelsConfig={handleResetLabels}
+            onLabelsError={handleLabelsLoadError}
           />
         ) : (
           <LeafletMap
@@ -679,6 +903,8 @@ export const MapSection: React.FC<MapSectionProps> = ({
             onBasemapFallback={handleBasemapFallback}
             reliefProps={reliefProps}
             hydrologyProps={hydrologyProps}
+            labelsConfig={activeLabelsConfig}
+            onLabelsError={handleLabelsLoadError}
           />
         )}
 
@@ -777,7 +1003,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
           })()
         ) : (
           /* Leyenda de Rampa Hipsométrica o Simbología Hidrológica */
-          hydrologyProps?.isHydrologyModuleActive ? (
+          !is3DActive && hydrologyProps?.isHydrologyModuleActive ? (
             <div className="absolute bottom-7 right-3 z-10 bg-white/95 backdrop-blur-xs text-slate-800 px-3 py-2 rounded-lg border border-sky-200 shadow-md hidden sm:block max-w-[235px]">
               <div className="text-[10px] font-bold text-sky-900 mb-1">
                 Simbología Hidrológica

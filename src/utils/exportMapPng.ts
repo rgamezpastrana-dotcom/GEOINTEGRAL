@@ -1,10 +1,16 @@
 import { Coordinates, LocationReport, NearbyLocality, OpenBasemapId, TerrestrialRoute } from '../types';
 import {
+  GeographicLabelsConfig,
+  createDefaultGeographicLabelsConfig,
+} from '../types/labels';
+import {
+  OPENFREEMAP_LABELS_OVERLAY,
   getBasemapDefinition,
   getWebGLMaxTextureSize,
   isWebGLSupported,
 } from '../config/basemaps';
 import { ensureMaplibreWorkerConfigured } from './configureMaplibreWorker';
+import { renderOpenFreeMapLabelsCanvas } from './labels/renderLabelsOverlayCanvas';
 import {
   drawHypsometricLegend,
   renderTerrariumTileToHypsometricCanvas,
@@ -37,6 +43,8 @@ export interface ExportMapPngOptions {
   showScaleAndMetadata?: boolean;
   gridFormat?: 'dms' | 'dd';
   dpi?: ExportPngDpi;
+  showLabelsOverlay?: boolean;
+  labelsConfig?: GeographicLabelsConfig;
 }
 
 export type MapExportErrorCode =
@@ -817,6 +825,7 @@ export interface RenderedMapResult {
   attribution: string;
   basemapLabel: string;
   licenseNote?: string;
+  labelsWarning?: string;
 }
 
 export async function renderCartographicMapCanvas(
@@ -842,7 +851,12 @@ export async function renderCartographicMapCanvas(
     canvasHeight = 2100,
     targetDpi = 300,
     compactLayout = false,
+    showLabelsOverlay = false,
+    labelsConfig,
   } = options;
+
+  const effectiveLabelsConfig: GeographicLabelsConfig =
+    labelsConfig ?? createDefaultGeographicLabelsConfig(showLabelsOverlay);
 
   const CANVAS_W = canvasWidth;
   const CANVAS_H = canvasHeight;
@@ -1168,6 +1182,31 @@ export async function renderCartographicMapCanvas(
   const northLat = nwCoord.lat;
   const southLat = seCoord.lat;
 
+  // Superponer capa vectorial transparente de etiquetas OpenFreeMap encima de las capas generadas
+  let labelsWarning: string | undefined;
+  let labelsRendered = false;
+  if (effectiveLabelsConfig.enabled) {
+    const labelsResult = await renderOpenFreeMapLabelsCanvas({
+      bounds: {
+        north: northLat,
+        south: southLat,
+        east: eastLng,
+        west: westLng,
+      },
+      targetWidth: MAP_W,
+      targetHeight: MAP_H,
+      config: effectiveLabelsConfig,
+    });
+    if (labelsResult.canvas) {
+      ctx.save();
+      ctx.drawImage(labelsResult.canvas, MAP_X, MAP_Y, MAP_W, MAP_H);
+      ctx.restore();
+      labelsRendered = true;
+    } else if (labelsResult.warning) {
+      labelsWarning = labelsResult.warning;
+    }
+  }
+
   const lngSpan = Math.abs(eastLng - westLng);
   const latSpan = Math.abs(northLat - southLat);
   const lngStep = chooseGridStep(lngSpan, 6);
@@ -1453,8 +1492,12 @@ export async function renderCartographicMapCanvas(
       basemap.kind !== 'hypsometric' && report?.elevation?.source
         ? `  •  MDE altitud: ${report.elevation.source} (~30–90 m)`
         : '';
+    const labelsAttrNote =
+      labelsRendered && !basemap.attributionText.includes('OpenFreeMap')
+        ? `  •  ${OPENFREEMAP_LABELS_OVERLAY.attributionText}`
+        : '';
     ctx.fillText(
-      `${basemap.attributionText}${elevSourceNote}  •  Cuadrícula (${gridFormat === 'dms' ? 'GMS' : 'Grados Decimales'})`,
+      `${basemap.attributionText}${labelsAttrNote}${elevSourceNote}  •  Cuadrícula (${gridFormat === 'dms' ? 'GMS' : 'Grados Decimales'})`,
       MAP_X - framePad,
       footerTopY + 52
     );
@@ -1478,11 +1521,17 @@ export async function renderCartographicMapCanvas(
     ctx.fillText(`Fecha de emisión: ${dateStr}`, MAP_X + MAP_W + framePad, footerTopY + 52);
   }
 
+  const finalAttribution =
+    labelsRendered && !basemap.attributionText.includes('OpenFreeMap')
+      ? `${basemap.attributionText} • ${OPENFREEMAP_LABELS_OVERLAY.attributionText}`
+      : basemap.attributionText;
+
   return {
     canvas,
-    attribution: basemap.attributionText,
+    attribution: finalAttribution,
     basemapLabel: basemap.label,
     licenseNote: basemap.licenseNote,
+    labelsWarning,
   };
 }
 
@@ -1498,6 +1547,7 @@ export async function renderMapDataUrlForPdf(
   attribution: string;
   basemapLabel: string;
   licenseNote?: string;
+  labelsWarning?: string;
 }> {
   // 2100 × 1380 px equivale a ~300 DPI efectivos al imprimirse en un bloque de 182 mm de ancho en hoja A4
   const width = 2100;
@@ -1522,6 +1572,7 @@ export async function renderMapDataUrlForPdf(
       attribution: rendered.attribution,
       basemapLabel: rendered.basemapLabel,
       licenseNote: rendered.licenseNote,
+      labelsWarning: rendered.labelsWarning,
     };
   } catch {
     const alternatives: OpenBasemapId[] =
@@ -1540,11 +1591,13 @@ export async function renderMapDataUrlForPdf(
  * 600 DPI (6000 × 4200 px) reales con metadatos pHYs exactos y soporte para capas
  * ráster, hipsométrica y vectorial OpenFreeMap.
  */
-export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promise<void> {
+export async function exportMapToPng300Dpi(
+  options: ExportMapPngOptions
+): Promise<{ labelsWarning?: string }> {
   const { report, selectedPoint } = options;
   const effectiveDpi: ExportPngDpi = options.dpi === 600 ? 600 : 300;
 
-  const { canvas } = await renderCartographicMapCanvas({
+  const { canvas, labelsWarning } = await renderCartographicMapCanvas({
     ...options,
     canvasWidth: 3000,
     canvasHeight: 2100,
@@ -1593,4 +1646,5 @@ export async function exportMapToPng300Dpi(options: ExportMapPngOptions): Promis
   link.click();
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return { labelsWarning };
 }

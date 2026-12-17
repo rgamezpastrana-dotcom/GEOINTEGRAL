@@ -1,0 +1,75 @@
+name: Build WorldClim 2.1 Mexico Tiles & Deploy GitHub Pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/build_worldclim_tiles_gdal.sh'
+      - '.github/workflows/worldclim-tiles.yml'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: 'pages-worldclim21'
+  cancel-in-progress: false
+
+jobs:
+  build-worldclim-and-site:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GDAL & Python tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gdal-bin python3
+
+      - name: Verify WorldClim 2.1 source & build 2x2 deg multiband tiles with GDAL
+        run: |
+          chmod +x scripts/build_worldclim_tiles_gdal.sh
+          ./scripts/build_worldclim_tiles_gdal.sh
+
+      - name: Verify GitHub Pages file & site size limits
+        run: |
+          node -e '
+            const fs = require("fs");
+            const idx = JSON.parse(fs.readFileSync("public/data/worldclim21/index.json", "utf8"));
+            console.log("Tiles:", idx.summary.tileCount, "| Total MB:", idx.summary.totalSizeMB, "| Max Tile MB:", idx.summary.maxTileSizeMB);
+            if (!idx.summary.withinGitHubPagesLimits) {
+              throw new Error("El conjunto de bloques excede los límites seguros de GitHub Pages.");
+            }
+          '
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies, run scientific tests & build static bundle
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build-worldclim-and-site
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

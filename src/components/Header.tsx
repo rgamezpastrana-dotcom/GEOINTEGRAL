@@ -3,6 +3,7 @@ import { Download, FileSpreadsheet, MapPin, Share2, Check, Loader2 } from 'lucid
 import { LocationReport, NearbyLocality, OpenBasemapId } from '../types';
 import { VisitCounterBadge } from './VisitCounterBadge';
 import type { MapViewportSnapshot } from '../utils/exportMapPng';
+import type { GeographicLabelsConfig } from '../types/labels';
 
 interface HeaderProps {
   report: LocationReport | null;
@@ -11,6 +12,8 @@ interface HeaderProps {
   activeBasemap: OpenBasemapId;
   getMapViewport: () => MapViewportSnapshot;
   selectedLocality: NearbyLocality | null;
+  labelsConfig?: GeographicLabelsConfig;
+  onLabelsWarning?: (message: string) => void;
   onPdfExportError?: (info: { message: string; alternatives: OpenBasemapId[] } | null) => void;
 }
 
@@ -21,6 +24,8 @@ export const Header: React.FC<HeaderProps> = ({
   activeBasemap,
   getMapViewport,
   selectedLocality,
+  labelsConfig,
+  onLabelsWarning,
   onPdfExportError,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -52,11 +57,15 @@ Clima: ${report.climate.annualMeanTemp}°C promedio, ${report.climate.annualPrec
     onPdfExportError?.(null);
     try {
       const { exportToPDF } = await import('../utils/exportReport');
-      await exportToPDF(report, {
+      const res = await exportToPDF(report, {
         viewport: getMapViewport(),
         mapType: activeBasemap,
         selectedLocality,
+        labelsConfig,
       });
+      if (res?.labelsWarning) {
+        onLabelsWarning?.(res.labelsWarning);
+      }
     } catch (err: unknown) {
       console.error('Error al exportar informe PDF:', err);
       const { MapExportError } = await import('../utils/exportMapPng');

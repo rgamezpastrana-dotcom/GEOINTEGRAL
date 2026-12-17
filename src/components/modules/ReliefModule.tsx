@@ -24,6 +24,7 @@ import {
   RefreshCw,
   Ruler,
   Square,
+  Tag,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -48,6 +49,7 @@ import type {
   TopographicProfileResult,
   TpiWindowRadius,
 } from '../../types/terrain';
+import { MAIN_MAP_CONTAINER_ID } from '../../hooks/useReliefAnalysis';
 import type { ExportPngDpi, MapViewportSnapshot } from '../../utils/exportMapPng';
 import type { LocalDemDataset } from '../../utils/terrain/geotiffLoader';
 import {
@@ -131,6 +133,9 @@ interface ReliefModuleProps {
   onCancelProfile: () => void;
   onClearProfile: () => void;
   onHoverProfileSample: (sample: ProfileSamplePoint | null) => void;
+  labelsConfig?: import('../../types/labels').GeographicLabelsConfig;
+  onToggleLabelsOverlay?: (next: boolean) => void;
+  onLabelsWarning?: (message: string) => void;
 }
 
 const fmt = (val: number | null | undefined, digits = 2, suffix = ''): string => {
@@ -142,6 +147,9 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
   coordinates,
   viewport,
   mapType,
+  labelsConfig,
+  onToggleLabelsOverlay,
+  onLabelsWarning,
   sourceType,
   onSourceTypeChange,
   sourceMetadata,
@@ -311,6 +319,7 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
         sourceType,
         localDem,
         layerConfig,
+        labelsConfig,
       });
     } catch (err) {
       setExportError(
@@ -341,7 +350,7 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
               domainMax: targetDef?.defaultDomain[1] ?? null,
             };
 
-      await exportReliefMapToPng300Dpi({
+      const res = await exportReliefMapToPng300Dpi({
         viewport,
         selectedPoint: coordinates,
         mapType,
@@ -359,7 +368,11 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
           sourceType === 'local-geotiff' && localDem ? pngExtentMode : 'viewport',
         includeStudyOverlays: pngIncludeOverlays,
         dpi: pngDpi,
+        labelsConfig,
       });
+      if (res?.labelsWarning) {
+        onLabelsWarning?.(res.labelsWarning);
+      }
     } catch (err) {
       setExportError(
         err instanceof Error
@@ -442,7 +455,14 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onViewModeChange(viewMode === '2d' ? '3d' : '2d')}
+              onClick={() => {
+                const nextMode = viewMode === '2d' ? '3d' : '2d';
+                onViewModeChange(nextMode);
+                if (nextMode === '3d') {
+                  const el = document.getElementById(MAIN_MAP_CONTAINER_ID);
+                  el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+              }}
               className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition ${
                 viewMode === '3d'
                   ? 'bg-slate-900 text-white border-slate-900'
@@ -1226,6 +1246,30 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                     </div>
                   )}
 
+                  {/* Opción de capa de etiquetas encima de la capa temática generada */}
+                  {onToggleLabelsOverlay && (
+                    <label className="flex items-center justify-between gap-3 bg-emerald-50/70 border border-emerald-200 rounded-lg px-3 py-2 cursor-pointer text-xs">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <Tag className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
+                        <div>
+                          <span className="font-semibold text-slate-900 block">
+                            Superponer capa de etiquetas (localidades, vías y toponimia)
+                          </span>
+                          <span className="text-[10.5px] text-slate-600">
+                            Se dibuja encima de la capa temática generada en 2D, 3D y en las láminas PNG para reconocer fácilmente la zona.
+                          </span>
+                        </div>
+                      </div>
+                      <input
+                        id="relief-labels-overlay-checkbox"
+                        type="checkbox"
+                        checked={Boolean(labelsConfig?.enabled)}
+                        onChange={(e) => onToggleLabelsOverlay(e.target.checked)}
+                        className="rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500 shrink-0"
+                      />
+                    </label>
+                  )}
+
                   {/* Referencia breve del algoritmo activo */}
                   <div className="text-[11px] text-slate-600 pt-1">
                     <span className="font-semibold text-slate-800">Algoritmo: </span>
@@ -1392,6 +1436,17 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
                   />
                   <span>Incluir mapa base</span>
                 </label>
+                {onToggleLabelsOverlay && (
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(labelsConfig?.enabled)}
+                      onChange={(e) => onToggleLabelsOverlay(e.target.checked)}
+                      className="rounded border-slate-300 text-emerald-600"
+                    />
+                    <span>Capa de etiquetas (toponimia)</span>
+                  </label>
+                )}
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"

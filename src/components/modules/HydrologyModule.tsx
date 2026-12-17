@@ -59,6 +59,7 @@ interface HydrologyModuleProps {
   onFitToUserLayer: (category: UserHydroLayerCategory) => void;
   onClearUserVectorLayer: (category: UserHydroLayerCategory) => void;
   onClearAllUserVectorLayers: () => void;
+  labelsConfig?: import('../../types/labels').GeographicLabelsConfig;
 }
 
 interface UserLayerCategoryMeta {
@@ -117,6 +118,7 @@ export const HydrologyModule: React.FC<HydrologyModuleProps> = ({
   onFitToUserLayer,
   onClearUserVectorLayer,
   onClearAllUserVectorLayers,
+  labelsConfig,
 }) => {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingMapPng, setIsExportingMapPng] = useState(false);
@@ -155,7 +157,7 @@ export const HydrologyModule: React.FC<HydrologyModuleProps> = ({
     setExportError(null);
     setExportNotice(null);
     try {
-      const { wmsCorsNotice } = await exportHydrologyMapPng300Dpi({
+      const { wmsCorsNotice, labelsWarning } = await exportHydrologyMapPng300Dpi({
         coordinates,
         localityName,
         viewport: getMapViewport(),
@@ -167,8 +169,10 @@ export const HydrologyModule: React.FC<HydrologyModuleProps> = ({
         importedLayer,
         userVectorLayers,
         userVectorLayerVisibility,
+        labelsConfig,
       });
-      if (wmsCorsNotice) setExportNotice(wmsCorsNotice);
+      const combinedNotice = [wmsCorsNotice, labelsWarning].filter(Boolean).join(' ');
+      if (combinedNotice) setExportNotice(combinedNotice);
     } catch (err) {
       setExportError(
         err instanceof Error
@@ -188,6 +192,7 @@ export const HydrologyModule: React.FC<HydrologyModuleProps> = ({
       const { wmsCorsNotice } = await exportHydrologyPdf({
         coordinates,
         report,
+        labelsConfig,
         basinMatch,
         network: null,
         discharge: dischargeData,

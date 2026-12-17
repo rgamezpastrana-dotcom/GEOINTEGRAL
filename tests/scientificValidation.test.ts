@@ -20,6 +20,29 @@ import {
   isPointInMexicoTerritory,
 } from '../src/utils/climateAndElevation';
 import {
+  OPENFREEMAP_LABELS_FALLBACK_STYLE_URL,
+  OPENFREEMAP_LABELS_OVERLAY,
+  OPENFREEMAP_LABELS_PRIMARY_STYLE_URL,
+} from '../src/config/basemaps';
+import {
+  DEFAULT_GEOGRAPHIC_LABELS_CONFIG,
+  LABELS_THEME_PALETTES,
+  createDefaultGeographicLabelsConfig,
+} from '../src/types/labels';
+import {
+  MOUNTAIN_PEAK_TEXT_FIELD_EXPRESSION,
+  SPANISH_PREFERRED_NAME_EXPRESSION,
+  buildGeographicLabelsStyle,
+  classifyOpenFreeMapSymbolLayer,
+  scaleTextSizeExpression,
+} from '../src/utils/labels/openFreeMapLabelsStyle';
+import {
+  bearingToCardinalEs,
+  build3DExportFilename,
+  format3DCameraSummary,
+  normalizeBearingDegrees,
+} from '../src/utils/terrain/export3DView';
+import {
   classifyKoppenGeiger,
   classifyUnepAridityIndex,
   computeAllEt0Methods,
@@ -2640,6 +2663,150 @@ describe('12. Hidrología multifuente, enfriamiento/caché Overpass y FlatGeobuf
       clearHydrologyCaches();
       resetOverpassCooldowns();
     }
+  });
+});
+
+// ===========================================================================
+// 13. VISOR 3D COMPLETO — METADATOS DE DESCARGA PNG Y TELEMETRÍA DE CÁMARA
+// ===========================================================================
+describe('13. Visor Terreno 3D — Exportación PNG, azimut y telemetría de cámara', () => {
+  it('normaliza el azimut a [-180, 180] y calcula rumbos cardinales en español', () => {
+    assert.equal(normalizeBearingDegrees(0), 0);
+    assert.equal(normalizeBearingDegrees(360), 0);
+    assert.equal(normalizeBearingDegrees(-360), 0);
+    assert.equal(normalizeBearingDegrees(225), -135);
+    assert.equal(normalizeBearingDegrees(-180), 180);
+
+    assert.equal(bearingToCardinalEs(0), 'N');
+    assert.equal(bearingToCardinalEs(45), 'NE');
+    assert.equal(bearingToCardinalEs(90), 'E');
+    assert.equal(bearingToCardinalEs(180), 'S');
+    assert.equal(bearingToCardinalEs(-90), 'O');
+    assert.equal(bearingToCardinalEs(-45), 'NO');
+  });
+
+  it('genera nombres de archivo PNG limpios y telemetría 3D legible', () => {
+    const fixedDate = new Date(2026, 11, 16); // 16 dic 2026
+    const filename = build3DExportFilename(
+      'Ciudad de México (Zócalo)',
+      { lat: 19.432608, lng: -99.133209 },
+      fixedDate
+    );
+    assert.equal(
+      filename,
+      'geointegral-vista-3d-ciudad-de-mexico-zocalo-19.4326_-99.1332-20261216.png'
+    );
+
+    const noLocality = build3DExportFilename(
+      null,
+      { lat: 19.5438, lng: -96.9102 },
+      fixedDate
+    );
+    assert.equal(noLocality, 'geointegral-vista-3d-19.5438_-96.9102-20261216.png');
+
+    const summary = format3DCameraSummary({
+      zoom: 12.46,
+      pitch: 52.4,
+      bearing: -44.8,
+      exaggeration: 1.5,
+    });
+    assert.equal(
+      summary,
+      'Zoom 12.5 · Inclinación 52° · Azimut -45° (NO) · Exageración 1.5×'
+    );
+  });
+
+  it('configura la capa vectorial de etiquetas con OpenFreeMap sin dependencias CARTO ni claves API', () => {
+    assert.equal(
+      OPENFREEMAP_LABELS_PRIMARY_STYLE_URL,
+      'https://tiles.openfreemap.org/styles/liberty'
+    );
+    assert.equal(
+      OPENFREEMAP_LABELS_FALLBACK_STYLE_URL,
+      'https://tiles.openfreemap.org/styles/positron'
+    );
+    assert.ok(!OPENFREEMAP_LABELS_OVERLAY.attributionText.toLowerCase().includes('carto'));
+    assert.ok(!OPENFREEMAP_LABELS_OVERLAY.attributionHtml.toLowerCase().includes('carto'));
+    assert.equal(LABELS_THEME_PALETTES['dark-on-light'].textColor, '#263238');
+    assert.equal(LABELS_THEME_PALETTES['dark-on-light'].haloColor, '#FFFFFF');
+    assert.equal(LABELS_THEME_PALETTES['dark-on-light'].haloBlur, 0.5);
+    assert.equal(DEFAULT_GEOGRAPHIC_LABELS_CONFIG.haloWidth, 2);
+    assert.equal(DEFAULT_GEOGRAPHIC_LABELS_CONFIG.opacity, 1);
+  });
+
+  it('filtra exclusivamente capas symbol reales de OpenFreeMap, excluye fondos/POI/calles menores e incorpora picos montañosos y prioridad en español', () => {
+    const mockRawStyle = {
+      version: 8,
+      sources: {
+        openmaptiles: { type: 'vector' as const, url: 'https://tiles.openfreemap.org/planet' },
+        ne2_shaded: { type: 'raster' as const, tiles: ['https://tiles.openfreemap.org/natural_earth/ne2sr/{z}/{x}/{y}.png'] },
+      },
+      glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+      sprite: 'https://tiles.openfreemap.org/sprites/ofm_f384/ofm',
+      layers: [
+        { id: 'background', type: 'background', paint: { 'background-color': '#fff' } },
+        { id: 'building', type: 'fill', source: 'openmaptiles', 'source-layer': 'building' },
+        { id: 'poi_r1', type: 'symbol', source: 'openmaptiles', 'source-layer': 'poi', layout: { 'text-size': 11 } },
+        { id: 'highway-name-minor', type: 'symbol', source: 'openmaptiles', 'source-layer': 'transportation_name', layout: { 'text-size': 12 } },
+        { id: 'highway-name-path', type: 'symbol', source: 'openmaptiles', 'source-layer': 'transportation_name', layout: { 'text-size': 11 } },
+        { id: 'waterway_line_label', type: 'symbol', source: 'openmaptiles', 'source-layer': 'waterway', layout: { 'text-size': 14, 'symbol-placement': 'line' } },
+        { id: 'highway-name-major', type: 'symbol', source: 'openmaptiles', 'source-layer': 'transportation_name', layout: { 'text-size': ['interpolate', ['linear'], ['zoom'], 13, 12, 14, 13], 'symbol-placement': 'line' } },
+        { id: 'highway-shield-non-us', type: 'symbol', source: 'openmaptiles', 'source-layer': 'transportation_name', layout: { 'text-field': ['to-string', ['get', 'ref']], 'text-size': 10, 'icon-image': ['concat', 'road_', ['get', 'ref_length']] } },
+        { id: 'label_city', type: 'symbol', source: 'openmaptiles', 'source-layer': 'place', layout: { 'text-size': ['interpolate', ['exponential', 1.2], ['zoom'], 4, 11, 11, 18], 'icon-image': 'circle_11_black' } },
+      ],
+    };
+
+    assert.equal(classifyOpenFreeMapSymbolLayer(mockRawStyle.layers[0]), 'exclude');
+    assert.equal(classifyOpenFreeMapSymbolLayer(mockRawStyle.layers[1]), 'exclude');
+    assert.equal(classifyOpenFreeMapSymbolLayer(mockRawStyle.layers[2]), 'exclude');
+    assert.equal(classifyOpenFreeMapSymbolLayer(mockRawStyle.layers[3]), 'exclude');
+    assert.equal(classifyOpenFreeMapSymbolLayer(mockRawStyle.layers[5]), 'water');
+    assert.equal(classifyOpenFreeMapSymbolLayer(mockRawStyle.layers[6]), 'roads');
+    assert.equal(classifyOpenFreeMapSymbolLayer(mockRawStyle.layers[8]), 'places');
+
+    const cfg = createDefaultGeographicLabelsConfig(true);
+    cfg.categories.roads = false;
+    cfg.textScale = 1.25;
+    cfg.haloWidth = 3;
+    cfg.opacity = 0.85;
+    cfg.theme = 'light-on-dark';
+
+    const built = buildGeographicLabelsStyle(mockRawStyle, cfg, { is3D: true });
+    assert.ok(built.style.layers.every((l) => l.type === 'symbol'));
+    assert.equal(Object.keys(built.style.sources).length, 1);
+    assert.ok('openmaptiles' in built.style.sources);
+
+    const ids = built.style.layers.map((l) => l.id);
+    assert.ok(!ids.includes('background'));
+    assert.ok(!ids.includes('building'));
+    assert.ok(!ids.includes('poi_r1'));
+    assert.ok(!ids.includes('highway-name-minor'));
+    assert.ok(ids.includes('geointegral_mountain_peak_label'));
+
+    const cityLayer = built.style.layers.find((l) => l.id === 'label_city') as Record<string, unknown>;
+    const cityLayout = cityLayer.layout as Record<string, unknown>;
+    const cityPaint = cityLayer.paint as Record<string, unknown>;
+    assert.deepEqual(cityLayout['text-field'], SPANISH_PREFERRED_NAME_EXPRESSION);
+    assert.equal(cityLayout['visibility'], 'visible');
+    assert.equal(cityLayout['text-pitch-alignment'], 'viewport');
+    assert.equal(cityLayout['text-rotation-alignment'], 'viewport');
+    assert.equal(cityPaint['text-color'], '#FFFFFF');
+    assert.equal(cityPaint['text-halo-color'], '#0F172A');
+    assert.equal(cityPaint['text-halo-width'], 3);
+    assert.equal(cityPaint['text-halo-blur'], 0.5);
+    assert.equal(cityPaint['text-opacity'], 0.85);
+
+    const roadLayer = built.style.layers.find((l) => l.id === 'highway-name-major') as Record<string, unknown>;
+    assert.equal((roadLayer.layout as Record<string, unknown>)['visibility'], 'none');
+
+    const peakLayer = built.style.layers.find((l) => l.id === 'geointegral_mountain_peak_label') as Record<string, unknown>;
+    assert.equal(peakLayer['source-layer'], 'mountain_peak');
+    assert.deepEqual((peakLayer.layout as Record<string, unknown>)['text-field'], MOUNTAIN_PEAK_TEXT_FIELD_EXPRESSION);
+
+    assert.deepEqual(
+      scaleTextSizeExpression(['interpolate', ['linear'], ['zoom'], 4, 10, 12, 20], 1.25),
+      ['interpolate', ['linear'], ['zoom'], 4, 12.5, 12, 25]
+    );
   });
 });
 

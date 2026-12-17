@@ -18,19 +18,43 @@ import type {
   TopographicProfileResult,
 } from '../types/terrain';
 import type { MapViewportSnapshot } from '../utils/exportMapPng';
-import { loadLocalGeoTiff, type LocalDemDataset } from '../utils/terrain/geotiffLoader';
+import type { LocalDemDataset } from '../utils/terrain/geotiffLoader';
 import { getTerrainLayerDefinition } from '../utils/terrain/palettes';
 import { validateWgs84Bounds } from '../utils/terrain/terrainDiagnostics';
-import {
-  buildCircleSelection,
-  buildPolygonSelection,
-  buildRectangleSelection,
-  getAwsTerrariumMetadata,
-  parseImportedVectorFile,
-  queryPointMorphometry,
-  runSurfaceAnalysis,
-  runTopographicProfile,
-} from '../utils/terrain/terrainService';
+import type { TerrainSourceMetadata } from '../types/terrain';
+
+function buildLightweightAwsTerrariumMetadata(
+  lat = 19.5,
+  analysisZoom: AnalysisResolutionZoom | number = 'auto'
+): TerrainSourceMetadata {
+  const effectiveZoom =
+    typeof analysisZoom === 'number'
+      ? Math.min(15, Math.max(0, Math.round(analysisZoom)))
+      : 13;
+  const clampedLat = Math.max(-85.0511, Math.min(85.0511, lat));
+  const effectiveResM =
+    (156543.03392804097 * Math.cos((clampedLat * Math.PI) / 180)) / Math.pow(2, effectiveZoom);
+  return {
+    id: 'aws-terrarium',
+    name: 'AWS Terrain Tiles (Mapzen Terrarium)',
+    provider: 'Registry of Open Data on AWS (SRTM, GMTED, ETOPO1, ArcticDEM, NED)',
+    crsCode: 'EPSG:3857',
+    crsName: 'WGS 84 / Pseudo-Mercator (distancias reales corregidas por latitud)',
+    isProjected: true,
+    nativeResolutionText: `Nativa nominal ~30 m (SRTM 1") · Muestreo efectivo ~${effectiveResM.toFixed(1)} m/píxel (z=${effectiveZoom})`,
+    nativeResolutionMeters: 30,
+    effectiveResolutionMeters: effectiveResM,
+    approxResolutionMeters: effectiveResM,
+    bounds: { north: 85.05, south: -85.05, west: -180, east: 180 },
+    elevationUnits: 'metros (m) — decodificación Z = R×256 + G + B/256 − 32768',
+    noDataValue: null,
+    verticalDatum: 'Nivel medio del mar aproximado (EGM96 / compuestos regionales)',
+    attribution: 'Elevation tiles © Mapzen / Tilezen / AWS Open Data (SRTM, GMTED, ETOPO1)',
+    verticalAccuracyNote:
+      'La resolución nativa (~30 m SRTM 1") y la resolución efectiva de muestreo (m/píxel según nivel de análisis) no equivalen a exactitud vertical. En SRTM global el error vertical típico oscila entre ±5 m y ±16 m RMSEz según cobertura y pendiente.',
+    isAvailable: true,
+  };
+}
 
 const DEFAULT_LAYER_CONFIG: TerrainLayerConfig = {
   activeLayer: 'none',
@@ -129,7 +153,7 @@ export function useReliefAnalysis(
     if (sourceType === 'local-geotiff' && localDem) {
       return localDem.metadata;
     }
-    return getAwsTerrariumMetadata(coordinates.lat, analysisZoom);
+    return buildLightweightAwsTerrariumMetadata(coordinates.lat, analysisZoom);
   }, [sourceType, localDem, coordinates.lat, analysisZoom]);
 
   const handleLayerConfigChange = useCallback((patch: Partial<TerrainLayerConfig>) => {
@@ -169,6 +193,7 @@ export function useReliefAnalysis(
         : null
     );
 
+    const { queryPointMorphometry } = await import('../utils/terrain/terrainService');
     const res = await queryPointMorphometry(
       coordinates,
       sourceType,
@@ -221,6 +246,7 @@ export function useReliefAnalysis(
       setSurfaceResult(null);
 
       try {
+        const { runSurfaceAnalysis } = await import('../utils/terrain/terrainService');
         const res = await runSurfaceAnalysis(
           selection,
           sourceType,
@@ -341,6 +367,7 @@ export function useReliefAnalysis(
       setProfileHoverCoord(null);
 
       try {
+        const { runTopographicProfile } = await import('../utils/terrain/terrainService');
         const res = await runTopographicProfile(
           vertices,
           sourceType,
@@ -545,6 +572,7 @@ export function useReliefAnalysis(
       setDemCenterStatus(null);
       setThematicLayerStatus(null);
       try {
+        const { loadLocalGeoTiff } = await import('../utils/terrain/geotiffLoader');
         const dem = await loadLocalGeoTiff(file, setGeoTiffProgress);
         setLocalDem(dem);
         centerOnDemDataset(dem, { scroll: true, updateMarker: true });
@@ -569,6 +597,7 @@ export function useReliefAnalysis(
       setDemCenterStatus(null);
       setThematicLayerStatus(null);
       try {
+        const { loadLocalGeoTiff } = await import('../utils/terrain/geotiffLoader');
         const dem = await loadLocalGeoTiff(url, setGeoTiffProgress);
         setLocalDem(dem);
         centerOnDemDataset(dem, { scroll: true, updateMarker: true });
@@ -600,10 +629,12 @@ export function useReliefAnalysis(
   const handleReliefMapClick = useCallback(
     (coord: Coordinates) => {
       if (activeTool === 'circle') {
-        const sel = buildCircleSelection(coord, circleRadiusM);
         setActiveTool('point');
         setDraftVertices([]);
-        void executeSurfaceAnalysis(sel);
+        void import('../utils/terrain/terrainService').then(({ buildCircleSelection }) => {
+          const sel = buildCircleSelection(coord, circleRadiusM);
+          void executeSurfaceAnalysis(sel);
+        });
         return;
       }
 
@@ -611,10 +642,13 @@ export function useReliefAnalysis(
         if (draftVertices.length === 0) {
           setDraftVertices([coord]);
         } else {
-          const sel = buildRectangleSelection(draftVertices[0], coord);
+          const first = draftVertices[0];
           setActiveTool('point');
           setDraftVertices([]);
-          void executeSurfaceAnalysis(sel);
+          void import('../utils/terrain/terrainService').then(({ buildRectangleSelection }) => {
+            const sel = buildRectangleSelection(first, coord);
+            void executeSurfaceAnalysis(sel);
+          });
         }
         return;
       }
@@ -633,10 +667,13 @@ export function useReliefAnalysis(
       setActiveTool('point');
       void executeProfileAnalysis(verts);
     } else if (activeTool === 'polygon' && draftVertices.length >= 3) {
-      const sel = buildPolygonSelection(draftVertices);
+      const verts = [...draftVertices];
       setDraftVertices([]);
       setActiveTool('point');
-      void executeSurfaceAnalysis(sel);
+      void import('../utils/terrain/terrainService').then(({ buildPolygonSelection }) => {
+        const sel = buildPolygonSelection(verts);
+        void executeSurfaceAnalysis(sel);
+      });
     }
   }, [activeTool, draftVertices, executeProfileAnalysis, executeSurfaceAnalysis]);
 
@@ -655,16 +692,19 @@ export function useReliefAnalysis(
   }, []);
 
   const handleApplyCircleAtCenter = useCallback(() => {
-    const sel = buildCircleSelection(coordinates, circleRadiusM);
     setActiveTool('point');
     setDraftVertices([]);
-    void executeSurfaceAnalysis(sel);
+    void import('../utils/terrain/terrainService').then(({ buildCircleSelection }) => {
+      const sel = buildCircleSelection(coordinates, circleRadiusM);
+      void executeSurfaceAnalysis(sel);
+    });
   }, [coordinates, circleRadiusM, executeSurfaceAnalysis]);
 
   const handleImportVectorFile = useCallback(
     async (file: File) => {
       setVectorImportError(null);
       try {
+        const { parseImportedVectorFile } = await import('../utils/terrain/terrainService');
         const parsed = await parseImportedVectorFile(file);
         if (parsed.surface) {
           dispatchFitBounds(parsed.surface.bounds, 'vector', file.name);

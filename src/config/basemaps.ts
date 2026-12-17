@@ -45,6 +45,33 @@ const EOX_OVERLAY_URL =
 const buildEoxOverlayUrl = (z: number, x: number, y: number) =>
   `https://tiles.maps.eox.at/wmts/1.0.0/overlay_3857/default/GoogleMapsCompatible/${z}/${y}/${x}.png`;
 
+export const OPENFREEMAP_LABELS_PRIMARY_STYLE_URL =
+  'https://tiles.openfreemap.org/styles/liberty';
+
+export const OPENFREEMAP_LABELS_FALLBACK_STYLE_URL =
+  'https://tiles.openfreemap.org/styles/positron';
+
+export const OPENFREEMAP_DEFAULT_GLYPHS_URL =
+  'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
+
+export const OPENFREEMAP_DEFAULT_SPRITE_URL =
+  'https://tiles.openfreemap.org/sprites/ofm_f384/ofm';
+
+export const OPENFREEMAP_LABELS_OVERLAY = {
+  id: 'openfreemap-vector-labels',
+  label: 'Etiquetas geográficas (OpenFreeMap vectorial)',
+  primaryStyleUrl: OPENFREEMAP_LABELS_PRIMARY_STYLE_URL,
+  fallbackStyleUrl: OPENFREEMAP_LABELS_FALLBACK_STYLE_URL,
+  glyphsUrl: OPENFREEMAP_DEFAULT_GLYPHS_URL,
+  spriteUrl: OPENFREEMAP_DEFAULT_SPRITE_URL,
+  attributionHtml:
+    'Etiquetas: <a href="https://openfreemap.org" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> ' +
+    '&copy; <a href="https://openmaptiles.org" target="_blank" rel="noopener noreferrer">OpenMapTiles</a> ' +
+    '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>',
+  attributionText:
+    'Etiquetas geográficas: OpenFreeMap © OpenMapTiles • Datos © OpenStreetMap colaboradores (ODbL)',
+} as const;
+
 export const OPEN_BASEMAPS: readonly BasemapDefinition[] = [
   {
     id: 'osm',

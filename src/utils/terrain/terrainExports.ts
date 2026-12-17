@@ -12,7 +12,15 @@ import type {
   TerrainLayerConfig,
   TopographicProfileResult,
 } from '../../types/terrain';
-import { getBasemapDefinition } from '../../config/basemaps';
+import {
+  OPENFREEMAP_LABELS_OVERLAY,
+  getBasemapDefinition,
+} from '../../config/basemaps';
+import {
+  GeographicLabelsConfig,
+  createDefaultGeographicLabelsConfig,
+} from '../../types/labels';
+import { renderOpenFreeMapLabelsCanvas } from '../labels/renderLabelsOverlayCanvas';
 import { toDMS } from '../geo';
 import {
   injectPngDpi,
@@ -513,6 +521,7 @@ export interface ExportSurfaceReportPdfOptions {
   sourceType?: ElevationSourceType;
   localDem?: LocalDemDataset | null;
   layerConfig?: TerrainLayerConfig;
+  labelsConfig?: GeographicLabelsConfig;
 }
 
 /**
@@ -714,6 +723,21 @@ async function renderSurfaceZoneMapCanvas(
       } catch {
         // Continuar sin capa temática si falla el ráster
       }
+    }
+  }
+
+  // 2b. Superponer etiquetas vectoriales OpenFreeMap si están activas
+  if (options.labelsConfig?.enabled) {
+    const labelsRes = await renderOpenFreeMapLabelsCanvas({
+      bounds: mapBounds,
+      targetWidth: mapW,
+      targetHeight: mapH,
+      config: options.labelsConfig,
+    });
+    if (labelsRes.canvas) {
+      ctx.save();
+      ctx.drawImage(labelsRes.canvas, mapX, mapY, mapW, mapH);
+      ctx.restore();
     }
   }
 
@@ -1380,6 +1404,10 @@ export interface ExportReliefMapPngOptions {
   includeStudyOverlays?: boolean;
   /** Resolución física de impresión (300 DPI o 600 DPI reales con bloque pHYs) */
   dpi?: ExportPngDpi;
+  /** Superponer capa opcional de etiquetas geográficas OpenFreeMap encima de la capa temática generada */
+  showLabelsOverlay?: boolean;
+  /** Configuración completa de etiquetas geográficas OpenFreeMap */
+  labelsConfig?: GeographicLabelsConfig;
 }
 
 /**
@@ -1413,7 +1441,7 @@ function computeFitZoomForBounds(
  */
 export async function exportReliefMapToPng300Dpi(
   opts: ExportReliefMapPngOptions
-): Promise<void> {
+): Promise<{ labelsWarning?: string }> {
   const {
     viewport,
     selectedPoint,
@@ -1431,7 +1459,12 @@ export async function exportReliefMapToPng300Dpi(
     extentMode = 'viewport',
     includeStudyOverlays = true,
     dpi = 300,
+    showLabelsOverlay = false,
+    labelsConfig,
   } = opts;
+
+  const effectiveLabelsConfig: GeographicLabelsConfig =
+    labelsConfig ?? createDefaultGeographicLabelsConfig(showLabelsOverlay);
 
   const effectiveDpi: ExportPngDpi = dpi === 600 ? 600 : 300;
   const dpiScale = effectiveDpi / 300;
@@ -1745,6 +1778,26 @@ export async function exportReliefMapToPng300Dpi(
     ctx.globalAlpha = 1;
   }
 
+  // 3b. Capa vectorial transparente de etiquetas OpenFreeMap encima de la capa temática generada
+  let labelsWarning: string | undefined;
+  let labelsRendered = false;
+  if (effectiveLabelsConfig.enabled) {
+    const labelsRes = await renderOpenFreeMapLabelsCanvas({
+      bounds: exportBounds,
+      targetWidth: mapW,
+      targetHeight: mapH,
+      config: effectiveLabelsConfig,
+    });
+    if (labelsRes.canvas) {
+      ctx.save();
+      ctx.drawImage(labelsRes.canvas, mapX, mapY, mapW, mapH);
+      ctx.restore();
+      labelsRendered = true;
+    } else if (labelsRes.warning) {
+      labelsWarning = labelsRes.warning;
+    }
+  }
+
   // 4. Geometrías de estudio opcionales (polígono de superficie, trayectoria de perfil y punto seleccionado)
   if (includeStudyOverlays) {
     if (surfaceSelection) {
@@ -2051,8 +2104,11 @@ export async function exportReliefMapToPng300Dpi(
     const baseFooterPart = includeBasemap
       ? `  ·  ${effectiveBase.attributionText}`
       : '';
+    const labelsFooterPart = labelsRendered
+      ? `  ·  ${OPENFREEMAP_LABELS_OVERLAY.attributionText}`
+      : '';
     ctx.fillText(
-      `SRC: ${demMeta.crsCode} (${demMeta.crsName})${baseFooterPart}  ·  R. Gámez-Pastrana — Universidad Veracruzana`,
+      `SRC: ${demMeta.crsCode} (${demMeta.crsName})${baseFooterPart}${labelsFooterPart}  ·  R. Gámez-Pastrana — Universidad Veracruzana`,
       mapX + barPx + 42,
       footY + 54
     );
@@ -2076,4 +2132,5 @@ export async function exportReliefMapToPng300Dpi(
     finalBlob,
     `mapa_relieve_${layerConfig.activeLayer}_${effectiveDpi}dpi_${formatDateTag()}.png`
   );
+  return { labelsWarning };
 }

@@ -1,1 +1,16 @@
 @import "tailwindcss";
+
+.worldclim-pixelated-layer {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.leaflet-topLabels-pane,
+.leaflet-topLabels-pane *,
+.leaflet-topLabels-pane canvas,
+.leaflet-topLabelsPane-pane,
+.leaflet-topLabelsPane-pane *,
+.leaflet-topLabelsPane-pane canvas {
+  pointer-events: none !important;
+}
+

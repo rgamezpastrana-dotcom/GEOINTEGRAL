@@ -11,12 +11,6 @@ import type {
   UserHydroLayerCategory,
   UserHydroVectorLayersMap,
 } from '../types/hydrology';
-import {
-  fetchGlofasRiverDischarge,
-  findConaguaBasinAtPoint,
-  loadConaguaBasinsDataset,
-  parseUserHydroVectorFile,
-} from '../utils/hydrology/hydrologyService';
 import { DEFAULT_STATIC_MANIFEST_ENTRIES } from '../utils/hydrology/hydroSourcesRegistry';
 import { MAIN_MAP_CONTAINER_ID } from './useReliefAnalysis';
 
@@ -138,6 +132,9 @@ export function useHydrologyAnalysis(
 
       // 1. Identificación oficial CONAGUA (DOF 2023 + 2020)
       try {
+        const { loadConaguaBasinsDataset, findConaguaBasinAtPoint } = await import(
+          '../utils/hydrology/hydrologyService'
+        );
         const dataset = await loadConaguaBasinsDataset();
         datasetRef.current = dataset;
         if (ac.signal.aborted || mainRequestSeqRef.current !== reqId) return;
@@ -174,6 +171,9 @@ export function useHydrologyAnalysis(
 
       // 2. Caudal modelado GloFAS v4
       try {
+        const { fetchGlofasRiverDischarge } = await import(
+          '../utils/hydrology/hydrologyService'
+        );
         const dischargeData = await fetchGlofasRiverDischarge(coords, ac.signal, forceRefresh);
         if (ac.signal.aborted || mainRequestSeqRef.current !== reqId) return;
         setState((prev) => ({
@@ -197,17 +197,19 @@ export function useHydrologyAnalysis(
   const setReferenceYear = useCallback(
     (year: ConaguaReferenceYear) => {
       referenceYearRef.current = year;
-      setState((prev) => {
-        if (!datasetRef.current) {
-          return { ...prev, referenceYear: year };
-        }
-        const updatedMatch = findConaguaBasinAtPoint(coordinates, datasetRef.current, year);
-        return {
+      if (!datasetRef.current) {
+        setState((prev) => ({ ...prev, referenceYear: year }));
+        return;
+      }
+      const ds = datasetRef.current;
+      void import('../utils/hydrology/hydrologyService').then(({ findConaguaBasinAtPoint }) => {
+        const updatedMatch = findConaguaBasinAtPoint(coordinates, ds, year);
+        setState((prev) => ({
           ...prev,
           referenceYear: year,
           basinMatch: updatedMatch,
           basinStatus: updatedMatch ? 'success' : 'outside_mexico',
-        };
+        }));
       });
     },
     [coordinates]
@@ -282,6 +284,9 @@ export function useHydrologyAnalysis(
     async (category: UserHydroLayerCategory, file: File) => {
       setState((prev) => ({ ...prev, importError: null }));
       try {
+        const { parseUserHydroVectorFile } = await import(
+          '../utils/hydrology/hydrologyService'
+        );
         const imported = await parseUserHydroVectorFile(file, 'user_vectors');
         const categorizedLayer = { ...imported, category };
 

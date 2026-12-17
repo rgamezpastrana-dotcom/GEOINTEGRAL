@@ -8,7 +8,15 @@ import type {
   UserHydroVectorLayersMap,
   UserImportedHydroLayer,
 } from '../../types/hydrology';
-import { getBasemapDefinition } from '../../config/basemaps';
+import {
+  OPENFREEMAP_LABELS_OVERLAY,
+  getBasemapDefinition,
+} from '../../config/basemaps';
+import {
+  GeographicLabelsConfig,
+  createDefaultGeographicLabelsConfig,
+} from '../../types/labels';
+import { renderOpenFreeMapLabelsCanvas } from '../labels/renderLabelsOverlayCanvas';
 import { injectPngDpi, type MapViewportSnapshot } from '../exportMapPng';
 import { renderTerrariumTileToHypsometricCanvas } from '../hypsometricRenderer';
 import { getWgs84MetersPerDeg } from './hydrologyService';
@@ -27,6 +35,8 @@ export interface RenderHydrologyMapOptions {
   userVectorLayerVisibility?: Record<UserHydroLayerCategory, boolean>;
   width?: number;
   height?: number;
+  showLabelsOverlay?: boolean;
+  labelsConfig?: GeographicLabelsConfig;
 }
 
 export interface RenderedHydrologyMapResult {
@@ -36,6 +46,7 @@ export interface RenderedHydrologyMapResult {
   basemapLabel: string;
   attribution: string;
   wmsCorsNotice: string | null;
+  labelsWarning?: string;
 }
 
 function lngToWorldX(lng: number, zoom: number): number {
@@ -184,6 +195,7 @@ export async function renderHydrologyMapCanvas(
     importedLayer,
     userVectorLayers,
     userVectorLayerVisibility,
+    showLabelsOverlay = false,
   } = options;
 
   const width = options.width ?? 2400;
@@ -601,6 +613,45 @@ export async function renderHydrologyMapCanvas(
     ctx.restore();
   }
 
+  // 9. Límites geográficos exactos del recuadro exportado
+  const invWorldLng = (wx: number) => (wx / (256 * Math.pow(2, tileZoom))) * 360 - 180;
+  const invWorldLat = (wy: number) => {
+    const n = Math.PI - (2 * Math.PI * wy) / (256 * Math.pow(2, tileZoom));
+    return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  };
+
+  const westLng = invWorldLng(worldLeft);
+  const eastLng = invWorldLng(worldLeft + mapW);
+  const northLat = invWorldLat(worldTop);
+  const southLat = invWorldLat(worldTop + mapH);
+
+  // 7c. Capa vectorial transparente de etiquetas OpenFreeMap encima de las capas hidrológicas generadas
+  const effectiveLabelsConfig: GeographicLabelsConfig =
+    options.labelsConfig ?? createDefaultGeographicLabelsConfig(Boolean(showLabelsOverlay));
+  let labelsWarning: string | undefined;
+  let labelsRendered = false;
+  if (effectiveLabelsConfig.enabled) {
+    const labelsRes = await renderOpenFreeMapLabelsCanvas({
+      bounds: {
+        north: northLat,
+        south: southLat,
+        east: eastLng,
+        west: westLng,
+      },
+      targetWidth: mapW,
+      targetHeight: mapH,
+      config: effectiveLabelsConfig,
+    });
+    if (labelsRes.canvas) {
+      ctx.save();
+      ctx.drawImage(labelsRes.canvas, mapX, mapY, mapW, mapH);
+      ctx.restore();
+      labelsRendered = true;
+    } else if (labelsRes.warning) {
+      labelsWarning = labelsRes.warning;
+    }
+  }
+
   // 8. Marcador del punto de análisis
   const [siteX, siteY] = projectLatLng(coordinates.lat, coordinates.lng);
   ctx.save();
@@ -612,18 +663,6 @@ export async function renderHydrologyMapCanvas(
   ctx.strokeStyle = '#ffffff';
   ctx.stroke();
   ctx.restore();
-
-  // 9. Grilla de coordenadas internas sutil
-  const invWorldLng = (wx: number) => (wx / (256 * Math.pow(2, tileZoom))) * 360 - 180;
-  const invWorldLat = (wy: number) => {
-    const n = Math.PI - (2 * Math.PI * wy) / (256 * Math.pow(2, tileZoom));
-    return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
-  };
-
-  const westLng = invWorldLng(worldLeft);
-  const eastLng = invWorldLng(worldLeft + mapW);
-  const northLat = invWorldLat(worldTop);
-  const southLat = invWorldLat(worldTop + mapH);
 
   ctx.strokeStyle = 'rgba(15, 23, 42, 0.16)';
   ctx.lineWidth = 1;
@@ -769,10 +808,11 @@ export async function renderHydrologyMapCanvas(
   // Pie de fuentes y metadatos
   ctx.fillStyle = '#475569';
   ctx.font = '14.5px sans-serif';
+  const labelsAttrPart = labelsRendered ? ` • ${OPENFREEMAP_LABELS_OVERLAY.attributionText}` : '';
   const footerSources = network
-    ? `Fuentes: CONAGUA DOF 2020/2023 • Red: ${wwLabel ?? 'Sin datos'} • Cuerpos: ${wbLabel ?? 'Sin datos'} • Fecha: ${network.queriedAt} • GloFAS v4 • Base: ${effectiveDef.attributionText}`
-    : `Fuentes: CONAGUA DOF 2020/2023 • Capas vectoriales del usuario (${loadedUserCount}) • Copernicus EMS GloFAS v4 • Fecha: ${new Date().toLocaleDateString('es-MX')} • Base: ${effectiveDef.attributionText}`;
-  ctx.fillText(footerSources.slice(0, 165), mapX, height - 52);
+    ? `Fuentes: CONAGUA DOF 2020/2023 • Red: ${wwLabel ?? 'Sin datos'} • Cuerpos: ${wbLabel ?? 'Sin datos'} • Fecha: ${network.queriedAt} • GloFAS v4 • Base: ${effectiveDef.attributionText}${labelsAttrPart}`
+    : `Fuentes: CONAGUA DOF 2020/2023 • Capas vectoriales del usuario (${loadedUserCount}) • Copernicus EMS GloFAS v4 • Fecha: ${new Date().toLocaleDateString('es-MX')} • Base: ${effectiveDef.attributionText}${labelsAttrPart}`;
+  ctx.fillText(footerSources.slice(0, 175), mapX, height - 52);
   if (wmsCorsNotice) {
     ctx.fillStyle = '#b45309';
     ctx.font = 'bold 14px sans-serif';
@@ -785,8 +825,9 @@ export async function renderHydrologyMapCanvas(
     dataUrl,
     aspectRatio: width / height,
     basemapLabel: effectiveDef.label,
-    attribution: effectiveDef.attributionText,
+    attribution: `${effectiveDef.attributionText}${labelsAttrPart}`,
     wmsCorsNotice,
+    labelsWarning,
   };
 }
 
@@ -795,7 +836,7 @@ export async function renderHydrologyMapCanvas(
  */
 export async function exportHydrologyMapPng300Dpi(
   options: RenderHydrologyMapOptions
-): Promise<{ wmsCorsNotice: string | null }> {
+): Promise<{ wmsCorsNotice: string | null; labelsWarning?: string }> {
   const rendered = await renderHydrologyMapCanvas({
     ...options,
     width: 2400,
@@ -823,5 +864,5 @@ export async function exportHydrologyMapPng300Dpi(
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 
-  return { wmsCorsNotice: rendered.wmsCorsNotice };
+  return { wmsCorsNotice: rendered.wmsCorsNotice, labelsWarning: rendered.labelsWarning };
 }

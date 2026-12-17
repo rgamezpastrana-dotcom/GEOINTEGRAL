@@ -4,11 +4,22 @@ import maplibreGL from '@maplibre/maplibre-gl-leaflet';
 import { Coordinates, NearbyLocality, OpenBasemapId, TerrestrialRoute } from '../types';
 import {
   FALLBACK_BASEMAP_ID,
+  OPENFREEMAP_LABELS_OVERLAY,
   getBasemapDefinition,
   isWebGLSupported,
 } from '../config/basemaps';
 import { ensureMaplibreWorkerConfigured } from '../utils/configureMaplibreWorker';
 import { createLeafletHypsometricLayer } from '../utils/hypsometricRenderer';
+import {
+  GeographicLabelsConfig,
+  DEFAULT_GEOGRAPHIC_LABELS_CONFIG,
+} from '../types/labels';
+import {
+  LabelLayerRuntimeMeta,
+  applyLabelsConfigToMap,
+  buildGeographicLabelsStyle,
+  fetchOpenFreeMapBaseStyle,
+} from '../utils/labels/openFreeMapLabelsStyle';
 import type { MapViewportSnapshot } from '../utils/exportMapPng';
 import type {
   ElevationSourceType,
@@ -20,14 +31,9 @@ import type {
 } from '../types/terrain';
 import type { LocalDemDataset } from '../utils/terrain/geotiffLoader';
 import {
-  createLeafletThematicGridLayer,
-  renderThematicOverlayCanvas,
-} from '../utils/terrain/leafletTerrainOverlay';
-import {
   formatDiagnosticError,
   validateWgs84Bounds,
 } from '../utils/terrain/terrainDiagnostics';
-import { extractContoursForBounds } from '../utils/terrain/terrainService';
 
 import type {
   ConaguaBasinMatch,
@@ -39,6 +45,32 @@ import type {
   UserImportedHydroLayer,
 } from '../types/hydrology';
 import { getHydroWmsLayerById } from '../data/conaguaRegions';
+
+import type {
+  WorldClimBatchResult,
+  WorldClimMapOverlayConfig,
+  WorldClimPointResult,
+  WorldClimRenderedLayer,
+  WorldClimZonalPolygon,
+} from '../types/worldclim';
+import { formatWorldClimValue } from '../data/worldclimVariables';
+
+export interface LeafletWorldClimOverlayProps {
+  isWorldClimModuleActive: boolean;
+  overlayConfig: WorldClimMapOverlayConfig;
+  renderedLayer: WorldClimRenderedLayer | null;
+  pointResult: WorldClimPointResult | null;
+  isDrawingPolygon: boolean;
+  draftVertices: Coordinates[];
+  activePolygon: WorldClimZonalPolygon | null;
+  batchResult: WorldClimBatchResult | null;
+  fitBoundsTarget?: MapFitBoundsRequest | null;
+  onMapDrawClick?: (coord: Coordinates) => void;
+  onMapDrawDoubleClick?: () => void;
+  onFinishDrawing?: () => void;
+  onUndoDraftVertex?: () => void;
+  onCancelDrawing?: () => void;
+}
 
 export interface LeafletHydrologyOverlayProps {
   isHydrologyModuleActive: boolean;
@@ -87,6 +119,9 @@ interface LeafletMapProps {
   ) => void;
   reliefProps?: LeafletReliefOverlayProps;
   hydrologyProps?: LeafletHydrologyOverlayProps;
+  worldclimProps?: LeafletWorldClimOverlayProps;
+  labelsConfig?: GeographicLabelsConfig;
+  onLabelsError?: (message: string) => void;
 }
 
 function escapeHtmlSafe(text: string): string {
@@ -141,12 +176,20 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   onBasemapFallback,
   reliefProps,
   hydrologyProps,
+  worldclimProps,
+  labelsConfig = DEFAULT_GEOGRAPHIC_LABELS_CONFIG,
+  onLabelsError,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const rasterLayerRef = useRef<L.TileLayer | null>(null);
   const hypsometricLayerRef = useRef<L.GridLayer | null>(null);
   const overlayLayerRef = useRef<L.TileLayer | null>(null);
+  const topLabelsLayerRef = useRef<L.MaplibreGL | null>(null);
+  const topLabelsLayerMetaRef = useRef<LabelLayerRuntimeMeta[]>([]);
+  const topLabelsStyleReadyRef = useRef<boolean>(false);
+  const topLabelsAttrRef = useRef<string | null>(null);
+  const topLabelsLoadTokenRef = useRef<number>(0);
   const vectorLayerRef = useRef<L.MaplibreGL | null>(null);
   const thematicLayerRef = useRef<L.Layer | null>(null);
   const contourGroupRef = useRef<L.LayerGroup | null>(null);
@@ -154,7 +197,12 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   const reliefVectorGroupRef = useRef<L.LayerGroup | null>(null);
   const hydroWmsLayersRef = useRef<L.TileLayer.WMS[]>([]);
   const hydroVectorGroupRef = useRef<L.LayerGroup | null>(null);
+  const worldclimRasterRef = useRef<L.ImageOverlay | null>(null);
+  const worldclimVectorGroupRef = useRef<L.LayerGroup | null>(null);
   const lastHydroFitRequestIdRef = useRef<number>(hydrologyProps?.fitBoundsTarget?.requestId ?? 0);
+  const lastWorldClimFitRequestIdRef = useRef<number>(
+    worldclimProps?.fitBoundsTarget?.requestId ?? 0
+  );
   const profileHoverMarkerRef = useRef<L.CircleMarker | null>(null);
   const manualAttributionRef = useRef<string | null>(null);
   const primaryMarkerRef = useRef<L.Marker | null>(null);
@@ -164,12 +212,23 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   const onViewChangeRef = useRef(onViewChange);
   const onCoordinatesChangeRef = useRef(onCoordinatesChange);
   const onBasemapFallbackRef = useRef(onBasemapFallback);
+  const onLabelsErrorRef = useRef(onLabelsError);
+  const labelsConfigRef = useRef(labelsConfig);
   const reliefPropsRef = useRef(reliefProps);
+  const worldclimPropsRef = useRef(worldclimProps);
   const basemapSwitchTokenRef = useRef<number>(0);
   const lastFitRequestIdRef = useRef<number>(reliefProps?.fitBoundsTarget?.requestId ?? 0);
   const suppressAutoPanUntilRef = useRef<number>(0);
   const lastFittedRouteRef = useRef<TerrestrialRoute | null>(null);
   const lastFittedLocalityRef = useRef<NearbyLocality | null>(null);
+
+  useEffect(() => {
+    onLabelsErrorRef.current = onLabelsError;
+  }, [onLabelsError]);
+
+  useEffect(() => {
+    labelsConfigRef.current = labelsConfig;
+  }, [labelsConfig]);
 
   useEffect(() => {
     onViewChangeRef.current = onViewChange;
@@ -187,6 +246,10 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     reliefPropsRef.current = reliefProps;
   }, [reliefProps]);
 
+  useEffect(() => {
+    worldclimPropsRef.current = worldclimProps;
+  }, [worldclimProps]);
+
   // Inicializar mapa principal de Leaflet (una sola vez; posición y zoom se conservan al cambiar mapa base)
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -198,6 +261,19 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       attributionControl: true,
       maxZoom: 19,
     });
+
+    // Panel independiente para etiquetas vectoriales OpenFreeMap (por encima de todas las capas temáticas y debajo de marcadores/controles)
+    const topLabelsPane = map.createPane('topLabelsPane');
+    topLabelsPane.style.zIndex = '625';
+    topLabelsPane.style.pointerEvents = 'none';
+    const markerPane = map.getPane('markerPane');
+    if (markerPane) {
+      markerPane.style.zIndex = '640';
+    }
+    const shadowPane = map.getPane('shadowPane');
+    if (shadowPane) {
+      shadowPane.style.zIndex = '635';
+    }
 
     const emitViewport = () => {
       if (!onViewChangeRef.current) return;
@@ -220,6 +296,11 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     };
 
     map.on('click', (e: L.LeafletMouseEvent) => {
+      const wp = worldclimPropsRef.current;
+      if (wp && wp.isWorldClimModuleActive && wp.isDrawingPolygon && wp.onMapDrawClick) {
+        wp.onMapDrawClick({ lat: e.latlng.lat, lng: e.latlng.lng });
+        return;
+      }
       const rp = reliefPropsRef.current;
       if (rp && rp.activeTool !== 'point' && rp.onReliefMapClick) {
         rp.onReliefMapClick({ lat: e.latlng.lat, lng: e.latlng.lng });
@@ -229,6 +310,11 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     });
 
     map.on('dblclick', () => {
+      const wp = worldclimPropsRef.current;
+      if (wp && wp.isWorldClimModuleActive && wp.isDrawingPolygon && wp.onMapDrawDoubleClick) {
+        wp.onMapDrawDoubleClick();
+        return;
+      }
       const rp = reliefPropsRef.current;
       if (rp && (rp.activeTool === 'profile' || rp.activeTool === 'polygon') && rp.onReliefMapDoubleClick) {
         rp.onReliefMapDoubleClick();
@@ -264,6 +350,15 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       basemapSwitchTokenRef.current += 1;
+      topLabelsLoadTokenRef.current += 1;
+      try {
+        if (topLabelsLayerRef.current) {
+          map.removeLayer(topLabelsLayerRef.current);
+          topLabelsLayerRef.current = null;
+        }
+      } catch {
+        // Ignorar errores de desmontaje rápido en StrictMode
+      }
       try {
         if (vectorLayerRef.current) {
           map.removeLayer(vectorLayerRef.current);
@@ -281,6 +376,10 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       rasterLayerRef.current = null;
       hypsometricLayerRef.current = null;
       overlayLayerRef.current = null;
+      topLabelsLayerRef.current = null;
+      topLabelsLayerMetaRef.current = [];
+      topLabelsStyleReadyRef.current = false;
+      topLabelsAttrRef.current = null;
       vectorLayerRef.current = null;
       manualAttributionRef.current = null;
       primaryMarkerRef.current = null;
@@ -605,6 +704,201 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     }
   }, [mapType]);
 
+  // Capa vectorial transparente de etiquetas geográficas (OpenFreeMap + MapLibre GL JS sobre Leaflet)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const loadToken = ++topLabelsLoadTokenRef.current;
+    let cleanupListeners: (() => void) | undefined;
+
+    const removeLabelsAttribution = () => {
+      if (topLabelsAttrRef.current && map.attributionControl) {
+        try {
+          map.attributionControl.removeAttribution(topLabelsAttrRef.current);
+        } catch {
+          // ignorar si el control ya no existe
+        }
+        topLabelsAttrRef.current = null;
+      }
+    };
+
+    const removeTopLabels = () => {
+      cleanupListeners?.();
+      cleanupListeners = undefined;
+      topLabelsStyleReadyRef.current = false;
+      topLabelsLayerMetaRef.current = [];
+      removeLabelsAttribution();
+      if (topLabelsLayerRef.current) {
+        try {
+          map.removeLayer(topLabelsLayerRef.current);
+        } catch {
+          // ignorar si ya fue removida
+        }
+        topLabelsLayerRef.current = null;
+      }
+    };
+
+    if (!labelsConfig.enabled) {
+      removeTopLabels();
+      return;
+    }
+
+    if (!isWebGLSupported()) {
+      removeTopLabels();
+      onLabelsErrorRef.current?.(
+        'No fue posible activar las etiquetas vectoriales de OpenFreeMap porque tu navegador no dispone de soporte WebGL.'
+      );
+      return;
+    }
+
+    let cancelled = false;
+
+    const mountLabelsLayer = async () => {
+      try {
+        const raw = await fetchOpenFreeMapBaseStyle();
+        if (cancelled || topLabelsLoadTokenRef.current !== loadToken || !mapRef.current) return;
+
+        const built = buildGeographicLabelsStyle(raw.style, labelsConfigRef.current, {
+          is3D: false,
+          sourceStyleUrl: raw.sourceStyleUrl,
+        });
+
+        ensureMaplibreWorkerConfigured();
+
+        const glLabelsLayer = maplibreGL({
+          pane: 'topLabelsPane',
+          style: built.style,
+          interactive: false,
+          attributionControl: false,
+          canvasContextAttributes: {
+            preserveDrawingBuffer: true,
+            antialias: true,
+            alpha: true,
+          },
+        } as L.LeafletMaplibreGLOptions & { pane?: string });
+
+        glLabelsLayer.addTo(map);
+        topLabelsLayerRef.current = glLabelsLayer;
+        topLabelsLayerMetaRef.current = built.layerMeta;
+
+        if (map.attributionControl) {
+          removeLabelsAttribution();
+          map.attributionControl.addAttribution(OPENFREEMAP_LABELS_OVERLAY.attributionHtml);
+          topLabelsAttrRef.current = OPENFREEMAP_LABELS_OVERLAY.attributionHtml;
+        }
+
+        const glMap = glLabelsLayer.getMaplibreMap();
+        let styleLoaded = false;
+        let errorCount = 0;
+        let failed = false;
+
+        const failLabelsOnly = (reason: string) => {
+          if (failed || cancelled || topLabelsLoadTokenRef.current !== loadToken) return;
+          failed = true;
+          removeTopLabels();
+          onLabelsErrorRef.current?.(reason);
+        };
+
+        const handleReady = () => {
+          if (cancelled || topLabelsLoadTokenRef.current !== loadToken) return;
+          styleLoaded = true;
+          topLabelsStyleReadyRef.current = true;
+          try {
+            applyLabelsConfigToMap(glMap, topLabelsLayerMetaRef.current, labelsConfigRef.current);
+          } catch {
+            // ignorar si el estilo cambió en el mismo tick
+          }
+        };
+
+        const handleError = (event: { error?: { message?: string; status?: number } }) => {
+          if (cancelled || topLabelsLoadTokenRef.current !== loadToken) return;
+          errorCount += 1;
+          const msg = event?.error?.message || '';
+          const isFatal =
+            !styleLoaded &&
+            (errorCount >= 3 ||
+              msg.includes('Failed to fetch') ||
+              msg.includes('NetworkError') ||
+              msg.includes('WebGL') ||
+              msg.includes('403') ||
+              msg.includes('404'));
+          if (isFatal) {
+            failLabelsOnly(
+              'No fue posible cargar las etiquetas geográficas de OpenFreeMap. La capa de etiquetas se desactivó automáticamente.'
+            );
+          }
+        };
+
+        const canvas = glMap.getCanvas();
+        const handleContextLost = (ev: Event) => {
+          ev.preventDefault();
+          failLabelsOnly(
+            'Se perdió el contexto WebGL de la capa de etiquetas de OpenFreeMap. La capa de etiquetas se desactivó automáticamente.'
+          );
+        };
+
+        glMap.on('load', handleReady);
+        glMap.on('style.load', handleReady);
+        glMap.on('error', handleError);
+        canvas?.addEventListener('webglcontextlost', handleContextLost);
+
+        const loadTimer = window.setTimeout(() => {
+          if (cancelled || styleLoaded || topLabelsLoadTokenRef.current !== loadToken) return;
+          try {
+            if (glMap.isStyleLoaded()) {
+              handleReady();
+              return;
+            }
+          } catch {
+            // continuar con fallo controlado
+          }
+          failLabelsOnly(
+            'El servicio de etiquetas vectoriales OpenFreeMap tardó demasiado en responder. La capa de etiquetas se desactivó automáticamente.'
+          );
+        }, 14000);
+
+        cleanupListeners = () => {
+          window.clearTimeout(loadTimer);
+          try {
+            glMap.off('load', handleReady);
+            glMap.off('style.load', handleReady);
+            glMap.off('error', handleError);
+            canvas?.removeEventListener('webglcontextlost', handleContextLost);
+          } catch {
+            // ignorar si glMap ya fue destruido
+          }
+        };
+      } catch (err) {
+        if (cancelled || topLabelsLoadTokenRef.current !== loadToken) return;
+        console.warn('Error al inicializar etiquetas vectoriales OpenFreeMap:', err);
+        removeTopLabels();
+        onLabelsErrorRef.current?.(
+          'No fue posible obtener el estilo vectorial de etiquetas de OpenFreeMap. La capa de etiquetas se desactivó automáticamente.'
+        );
+      }
+    };
+
+    void mountLabelsLayer();
+
+    return () => {
+      cancelled = true;
+      removeTopLabels();
+    };
+  }, [labelsConfig.enabled]);
+
+  // Actualizar dinámicamente categorías, tamaño, opacidad, halo y contraste sin recrear la instancia MapLibre
+  useEffect(() => {
+    const glLayer = topLabelsLayerRef.current;
+    if (!labelsConfig.enabled || !glLayer || !topLabelsStyleReadyRef.current) return;
+    try {
+      const glMap = glLayer.getMaplibreMap();
+      applyLabelsConfigToMap(glMap, topLabelsLayerMetaRef.current, labelsConfig);
+    } catch {
+      // ignorar si el estilo aún está terminando de inicializarse
+    }
+  }, [labelsConfig]);
+
   // Actualizar marcador principal y centrado cuando cambian las coordenadas seleccionadas
   useEffect(() => {
     const map = mapRef.current;
@@ -789,6 +1083,9 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 
       void (async () => {
         try {
+          const { renderThematicOverlayCanvas } = await import(
+            '../utils/terrain/leafletTerrainOverlay'
+          );
           const rendered = await renderThematicOverlayCanvas(
             boundsValidation.bounds!,
             cfg,
@@ -843,23 +1140,29 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     }
 
     removeThematic();
-    try {
-      const gridLayer = createLeafletThematicGridLayer(cfg);
-      gridLayer.addTo(map);
-      thematicLayerRef.current = gridLayer;
-      reliefPropsRef.current?.onThematicStatusChange?.({
-        kind: 'success',
-        message: 'Capa temática cargada correctamente.',
+    let cancelled = false;
+    void import('../utils/terrain/leafletTerrainOverlay')
+      .then(({ createLeafletThematicGridLayer }) => {
+        if (cancelled || mapRef.current !== map) return;
+        const gridLayer = createLeafletThematicGridLayer(cfg);
+        gridLayer.addTo(map);
+        thematicLayerRef.current = gridLayer;
+        reliefPropsRef.current?.onThematicStatusChange?.({
+          kind: 'success',
+          message: 'Capa temática cargada correctamente.',
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('Error al cargar capa temática AWS Terrarium en Leaflet:', err);
+        reliefPropsRef.current?.onThematicStatusChange?.({
+          kind: 'error',
+          message: `Error al generar la capa temática: ${formatDiagnosticError(err)}`,
+        });
       });
-    } catch (err) {
-      console.error('Error al cargar capa temática AWS Terrarium en Leaflet:', err);
-      reliefPropsRef.current?.onThematicStatusChange?.({
-        kind: 'error',
-        message: `Error al generar la capa temática: ${formatDiagnosticError(err)}`,
-      });
-    }
 
     return () => {
+      cancelled = true;
       removeThematic();
     };
   }, [
@@ -913,6 +1216,9 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         });
 
         try {
+          const { extractContoursForBounds } = await import(
+            '../utils/terrain/terrainService'
+          );
           const b = map.getBounds();
           const lines = await extractContoursForBounds(
             {
@@ -1698,6 +2004,209 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       { padding: [36, 36], maxZoom: 15, animate: true }
     );
   }, [hydrologyProps?.fitBoundsTarget]);
+
+  // Capa temática ráster WorldClim 2.1 (resolución original 30", píxeles nítidos sin suavizado)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const clearRaster = () => {
+      if (worldclimRasterRef.current) {
+        if (map.hasLayer(worldclimRasterRef.current)) {
+          map.removeLayer(worldclimRasterRef.current);
+        }
+        worldclimRasterRef.current = null;
+      }
+    };
+
+    clearRaster();
+
+    if (
+      !worldclimProps ||
+      !worldclimProps.isWorldClimModuleActive ||
+      worldclimProps.overlayConfig.activeVariable === 'none' ||
+      !worldclimProps.renderedLayer
+    ) {
+      return;
+    }
+
+    const layer = worldclimProps.renderedLayer;
+    const overlay = L.imageOverlay(
+      layer.dataUrl,
+      [
+        [layer.bounds.south, layer.bounds.west],
+        [layer.bounds.north, layer.bounds.east],
+      ],
+      {
+        opacity: worldclimProps.overlayConfig.opacity,
+        zIndex: 265,
+        interactive: false,
+        className: 'worldclim-pixelated-layer',
+      }
+    );
+    overlay.addTo(map);
+    worldclimRasterRef.current = overlay;
+
+    return () => {
+      clearRaster();
+    };
+  }, [
+    worldclimProps?.isWorldClimModuleActive,
+    worldclimProps?.overlayConfig.activeVariable,
+    worldclimProps?.overlayConfig.opacity,
+    worldclimProps?.renderedLayer,
+  ]);
+
+  // Elementos vectoriales WorldClim 2.1: celda exacta del píxel 30", polígono zonal, borrador de dibujo y puntos masivos
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (worldclimVectorGroupRef.current) {
+      if (map.hasLayer(worldclimVectorGroupRef.current)) {
+        map.removeLayer(worldclimVectorGroupRef.current);
+      }
+      worldclimVectorGroupRef.current = null;
+    }
+
+    if (!worldclimProps || !worldclimProps.isWorldClimModuleActive) return;
+
+    const group = L.layerGroup();
+
+    // 1. Celda exacta del píxel nativo consultado (30" × 30")
+    if (worldclimProps.overlayConfig.showPixelCell && worldclimProps.pointResult?.pixelBounds) {
+      const pb = worldclimProps.pointResult.pixelBounds;
+      const rect = L.rectangle(
+        [
+          [pb.south, pb.west],
+          [pb.north, pb.east],
+        ],
+        {
+          color: '#0f172a',
+          weight: 2,
+          fillColor: '#6366f1',
+          fillOpacity: 0.08,
+          interactive: false,
+        }
+      );
+      rect.addTo(group);
+    }
+
+    // 2. Polígono zonal activo (dibujado, GeoJSON municipio/ANP/cuenca o cuenca CONAGUA)
+    if (worldclimProps.activePolygon) {
+      const poly = worldclimProps.activePolygon;
+      for (const part of poly.polygonsLngLat) {
+        const ringsLatLng: [number, number][][] = part.map((ring) =>
+          ring.map(([lng, lat]) => [lat, lng])
+        );
+        const lPoly = L.polygon(ringsLatLng, {
+          color: '#4338ca',
+          weight: 2.5,
+          dashArray: '6, 4',
+          fillColor: '#6366f1',
+          fillOpacity: 0.12,
+        });
+        lPoly.bindTooltip(
+          `<strong>Zona bioclimática: ${escapeHtmlSafe(poly.name)}</strong><br/>${escapeHtmlSafe(poly.sourceDetail)}`,
+          { sticky: true }
+        );
+        lPoly.addTo(group);
+      }
+    }
+
+    // 3. Borrador interactivo mientras el usuario dibuja un polígono zonal
+    if (worldclimProps.isDrawingPolygon && worldclimProps.draftVertices.length > 0) {
+      const pts: [number, number][] = worldclimProps.draftVertices.map((v) => [v.lat, v.lng]);
+      if (pts.length >= 2) {
+        L.polyline(pts, {
+          color: '#4f46e5',
+          weight: 2.5,
+          dashArray: '5, 5',
+          interactive: false,
+        }).addTo(group);
+      }
+      if (pts.length >= 3) {
+        L.polygon(pts, {
+          color: '#4f46e5',
+          weight: 1.5,
+          fillColor: '#6366f1',
+          fillOpacity: 0.14,
+          interactive: false,
+        }).addTo(group);
+      }
+      pts.forEach((p) => {
+        L.circleMarker(p, {
+          radius: 4.5,
+          color: '#ffffff',
+          weight: 1.8,
+          fillColor: '#4f46e5',
+          fillOpacity: 1,
+          interactive: false,
+        }).addTo(group);
+      });
+    }
+
+    // 4. Marcadores de localidades de extracción masiva (hasta 400 visibles en mapa para rendimiento)
+    if (worldclimProps.batchResult && worldclimProps.batchResult.rows.length > 0) {
+      const previewRows = worldclimProps.batchResult.rows.slice(0, 400);
+      for (const r of previewRows) {
+        const isOk = r.status === 'ok';
+        const marker = L.circleMarker([r.lat, r.lng], {
+          radius: 4.5,
+          color: '#ffffff',
+          weight: 1.5,
+          fillColor: isOk ? '#4f46e5' : r.status === 'nodata' ? '#d97706' : '#dc2626',
+          fillOpacity: 0.9,
+        });
+        const bio1 = formatWorldClimValue('BIO1', r.values.BIO1);
+        const bio12 = formatWorldClimValue('BIO12', r.values.BIO12);
+        marker.bindPopup(
+          `<strong>${escapeHtmlSafe(r.id)}</strong><br/>BIO1 (T. media): <strong>${bio1} °C</strong><br/>BIO12 (P. anual): <strong>${bio12} mm</strong><br/>Estado: ${escapeHtmlSafe(r.status)}`
+        );
+        marker.addTo(group);
+      }
+    }
+
+    group.addTo(map);
+    worldclimVectorGroupRef.current = group;
+
+    return () => {
+      if (worldclimVectorGroupRef.current && map.hasLayer(worldclimVectorGroupRef.current)) {
+        map.removeLayer(worldclimVectorGroupRef.current);
+      }
+      worldclimVectorGroupRef.current = null;
+    };
+  }, [
+    worldclimProps?.isWorldClimModuleActive,
+    worldclimProps?.overlayConfig.showPixelCell,
+    worldclimProps?.pointResult,
+    worldclimProps?.activePolygon,
+    worldclimProps?.isDrawingPolygon,
+    worldclimProps?.draftVertices,
+    worldclimProps?.batchResult,
+  ]);
+
+  // Encuadre solicitado desde el módulo WorldClim 2.1
+  useEffect(() => {
+    const map = mapRef.current;
+    const target = worldclimProps?.fitBoundsTarget;
+    if (!map || !target) return;
+    if (target.requestId === lastWorldClimFitRequestIdRef.current) return;
+
+    const validation = validateWgs84Bounds(target.bounds);
+    if (!validation.valid || !validation.bounds) return;
+
+    lastWorldClimFitRequestIdRef.current = target.requestId;
+    suppressAutoPanUntilRef.current = Date.now() + 1200;
+
+    const { south, west, north, east } = validation.bounds;
+    map.stop();
+    map.invalidateSize({ pan: false, animate: false });
+    map.fitBounds(
+      L.latLngBounds([south, west], [north, east]),
+      { padding: [36, 36], maxZoom: 13, animate: true }
+    );
+  }, [worldclimProps?.fitBoundsTarget]);
 
   return <div ref={containerRef} className="w-full h-full z-0" />;
 };

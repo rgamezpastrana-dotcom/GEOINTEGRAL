@@ -16,6 +16,7 @@ export interface ExportPdfMapContext {
   viewport: MapViewportSnapshot;
   mapType: OpenBasemapId;
   selectedLocality?: NearbyLocality | null;
+  labelsConfig?: import('../types/labels').GeographicLabelsConfig;
 }
 
 /**
@@ -180,7 +181,7 @@ export function exportToCSV(report: LocationReport) {
 export async function exportToPDF(
   report: LocationReport,
   mapContext?: ExportPdfMapContext
-): Promise<void> {
+): Promise<{ labelsWarning?: string }> {
   // 1. Si se proporciona contexto cartográfico, generar primero el mapa de alta resolución
   let renderedMap: {
     dataUrl: string;
@@ -188,6 +189,7 @@ export async function exportToPDF(
     attribution: string;
     basemapLabel: string;
     licenseNote?: string;
+    labelsWarning?: string;
   } | null = null;
 
   if (mapContext) {
@@ -198,6 +200,7 @@ export async function exportToPDF(
       report,
       selectedLocality: mapContext.selectedLocality,
       terrestrialRoute: report.terrestrialRoute,
+      labelsConfig: mapContext.labelsConfig,
     });
   }
 
@@ -514,6 +517,7 @@ export async function exportToPDF(
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .toLowerCase();
   doc.save(`analisis_territorial_${safeName}.pdf`);
+  return { labelsWarning: renderedMap?.labelsWarning };
 }
 
 export { MapExportError };

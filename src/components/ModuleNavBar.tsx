@@ -1,5 +1,5 @@
 import React from 'react';
-import { Compass, CloudSun, Mountain, Droplets, Loader2, LayoutGrid } from 'lucide-react';
+import { Compass, CloudSun, Mountain, Droplets, Layers, Loader2, LayoutGrid } from 'lucide-react';
 import { APP_MODULES, AppModuleId } from '../config/modules';
 import { LocationReport } from '../types';
 
@@ -9,6 +9,7 @@ interface ModuleNavBarProps {
   report: LocationReport | null;
   isLoading: boolean;
   hydrologyBadge?: string | null;
+  worldclimBadge?: string | null;
 }
 
 export const ModuleNavBar: React.FC<ModuleNavBarProps> = ({
@@ -17,6 +18,7 @@ export const ModuleNavBar: React.FC<ModuleNavBarProps> = ({
   report,
   isLoading,
   hydrologyBadge,
+  worldclimBadge,
 }) => {
   const renderIcon = (id: AppModuleId, isActive: boolean) => {
     if (id === 'climate') {
@@ -40,6 +42,13 @@ export const ModuleNavBar: React.FC<ModuleNavBarProps> = ({
         />
       );
     }
+    if (id === 'worldclim') {
+      return (
+        <Layers
+          className={`w-4 h-4 shrink-0 ${isActive ? 'text-indigo-600' : 'text-slate-400'}`}
+        />
+      );
+    }
     return (
       <Compass
         className={`w-4 h-4 shrink-0 ${isActive ? 'text-emerald-600' : 'text-slate-400'}`}
@@ -52,6 +61,14 @@ export const ModuleNavBar: React.FC<ModuleNavBarProps> = ({
       return (
         <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200/80 whitespace-nowrap">
           {hydrologyBadge}
+        </span>
+      );
+    }
+
+    if (id === 'worldclim') {
+      return (
+        <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200/80 whitespace-nowrap">
+          {worldclimBadge || '19 BIO · 30"'}
         </span>
       );
     }
@@ -129,7 +146,9 @@ export const ModuleNavBar: React.FC<ModuleNavBarProps> = ({
                         ? 'bg-teal-50/70 text-slate-900 border-teal-300 shadow-xs'
                         : mod.id === 'hydrology'
                           ? 'bg-sky-50/80 text-slate-900 border-sky-300 shadow-xs'
-                          : 'bg-emerald-50/70 text-slate-900 border-emerald-300 shadow-xs'
+                          : mod.id === 'worldclim'
+                            ? 'bg-indigo-50/80 text-slate-900 border-indigo-300 shadow-xs'
+                            : 'bg-emerald-50/70 text-slate-900 border-emerald-300 shadow-xs'
                     : 'bg-slate-50 text-slate-600 border-slate-200/80 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >

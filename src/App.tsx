@@ -1,15 +1,27 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
 import { Header } from './components/Header';
 import { SearchBar } from './components/SearchBar';
 import { MapSection } from './components/MapSection';
 import { ModuleNavBar } from './components/ModuleNavBar';
 import { TerritorialModule } from './components/modules/TerritorialModule';
-import { ClimateModule } from './components/modules/ClimateModule';
-import { ReliefModule } from './components/modules/ReliefModule';
-import { HydrologyModule } from './components/modules/HydrologyModule';
 import { useReliefAnalysis } from './hooks/useReliefAnalysis';
 import { useHydrologyAnalysis } from './hooks/useHydrologyAnalysis';
+import { useWorldClimAnalysis } from './hooks/useWorldClimAnalysis';
+import { formatWorldClimValue } from './data/worldclimVariables';
 import { Coordinates, LocationReport, NearbyLocality, OpenBasemapId, TerrestrialRoute } from './types';
+
+const ClimateModule = lazy(() =>
+  import('./components/modules/ClimateModule').then((m) => ({ default: m.ClimateModule }))
+);
+const ReliefModule = lazy(() =>
+  import('./components/modules/ReliefModule').then((m) => ({ default: m.ReliefModule }))
+);
+const HydrologyModule = lazy(() =>
+  import('./components/modules/HydrologyModule').then((m) => ({ default: m.HydrologyModule }))
+);
+const WorldClimModule = lazy(() =>
+  import('./components/modules/WorldClimModule').then((m) => ({ default: m.WorldClimModule }))
+);
 import { DEFAULT_BASEMAP_ID, getBasemapDefinition } from './config/basemaps';
 import { AppModuleId } from './config/modules';
 import type { MapViewportSnapshot } from './utils/exportMapPng';
@@ -18,6 +30,11 @@ import { getClimateData, getElevation, getNearbyLocalities } from './utils/clima
 import { calculateTerrestrialRoute } from './utils/routing';
 import { VisitCounterBadge } from './components/VisitCounterBadge';
 import { AlertTriangle, Loader2 } from 'lucide-react';
+import {
+  GeographicLabelsConfig,
+  clampLabelsConfig,
+  createDefaultGeographicLabelsConfig,
+} from './types/labels';
 
 // Punto de inicio representativo (Zócalo de Ciudad de México)
 const INITIAL_COORDS: Coordinates = {
@@ -163,6 +180,10 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [visitCount, setVisitCount] = useState<number | null>(null);
   const [activeBasemap, setActiveBasemap] = useState<OpenBasemapId>(DEFAULT_BASEMAP_ID);
+  const [labelsConfig, setLabelsConfig] = useState<GeographicLabelsConfig>(() =>
+    createDefaultGeographicLabelsConfig(false)
+  );
+  const [labelsNotice, setLabelsNotice] = useState<string | null>(null);
   const [activeModule, setActiveModule] = useState<AppModuleId>('territorial');
   const [pdfExportError, setPdfExportError] = useState<{
     message: string;
@@ -268,19 +289,22 @@ export default function App() {
     let active = true;
     let unsubscribe: (() => void) | undefined;
 
-    import('./utils/visitCounter')
-      .then(({ registerAndSubscribeVisits }) => {
-        if (!active) return;
-        unsubscribe = registerAndSubscribeVisits((count) => {
-          if (active) setVisitCount(count);
+    const timer = window.setTimeout(() => {
+      import('./utils/visitCounter')
+        .then(({ registerAndSubscribeVisits }) => {
+          if (!active) return;
+          unsubscribe = registerAndSubscribeVisits((count) => {
+            if (active) setVisitCount(count);
+          });
+        })
+        .catch((err) => {
+          console.warn('No fue posible inicializar el contador de visitas:', err);
         });
-      })
-      .catch((err) => {
-        console.warn('No fue posible inicializar el contador de visitas:', err);
-      });
+    }, 1200);
 
     return () => {
       active = false;
+      window.clearTimeout(timer);
       if (unsubscribe) unsubscribe();
     };
   }, []);
@@ -302,6 +326,13 @@ export default function App() {
   );
 
   const hydrology = useHydrologyAnalysis(coordinates, activeModule === 'hydrology');
+
+  const worldclim = useWorldClimAnalysis(
+    coordinates,
+    activeModule === 'worldclim',
+    mapViewport,
+    report?.localityName || 'Sitio de estudio'
+  );
 
   // Manejador de cálculo de ruta terrestre para una localidad específica
   const handleCalculateRoute = async (locality: NearbyLocality) => {
@@ -414,17 +445,44 @@ export default function App() {
 
   const getMapViewport = useCallback(() => viewportRef.current, []);
 
+  const handleToggleLabelsOverlay = useCallback((next: boolean) => {
+    if (next) setLabelsNotice(null);
+    setLabelsConfig((prev) => ({ ...prev, enabled: next }));
+  }, []);
+
+  const handleUpdateLabelsConfig = useCallback(
+    (updater: (prev: GeographicLabelsConfig) => GeographicLabelsConfig) => {
+      setLabelsNotice(null);
+      setLabelsConfig((prev) => clampLabelsConfig(updater(prev)));
+    },
+    []
+  );
+
+  const handleResetLabelsConfig = useCallback(() => {
+    setLabelsNotice(null);
+    setLabelsConfig((prev) => createDefaultGeographicLabelsConfig(prev.enabled));
+  }, []);
+
+  const handleLabelsError = useCallback((message: string) => {
+    setLabelsConfig((prev) => ({ ...prev, enabled: false }));
+    setLabelsNotice(message);
+  }, []);
+
   const handleRetryPdfWithAlternative = async (altBasemap: OpenBasemapId | null) => {
     if (!report || isRetryingPdf) return;
     setIsRetryingPdf(true);
     try {
       const { exportToPDF } = await import('./utils/exportReport');
       if (altBasemap) {
-        await exportToPDF(report, {
+        const res = await exportToPDF(report, {
           viewport: viewportRef.current,
           mapType: altBasemap,
           selectedLocality,
+          labelsConfig,
         });
+        if (res?.labelsWarning) {
+          setLabelsNotice(res.labelsWarning);
+        }
       } else {
         await exportToPDF(report);
       }
@@ -446,6 +504,8 @@ export default function App() {
         activeBasemap={activeBasemap}
         getMapViewport={getMapViewport}
         selectedLocality={selectedLocality}
+        labelsConfig={labelsConfig}
+        onLabelsWarning={setLabelsNotice}
         onPdfExportError={setPdfExportError}
       />
 
@@ -526,6 +586,13 @@ export default function App() {
           report={report}
           mapType={activeBasemap}
           onMapTypeChange={setActiveBasemap}
+          labelsConfig={labelsConfig}
+          onToggleLabelsOverlay={handleToggleLabelsOverlay}
+          onChangeLabelsConfig={handleUpdateLabelsConfig}
+          onResetLabelsConfig={handleResetLabelsConfig}
+          labelsNotice={labelsNotice}
+          onDismissLabelsNotice={() => setLabelsNotice(null)}
+          onLabelsError={handleLabelsError}
           viewportRef={viewportRef}
           onViewportChange={setMapViewport}
           reliefProps={{
@@ -566,9 +633,26 @@ export default function App() {
             importedLayer: hydrology.state.importedLayer,
             fitBoundsTarget: hydrology.fitBoundsRequest,
           }}
+          worldclimProps={{
+            isWorldClimModuleActive: activeModule === 'worldclim',
+            overlayConfig: worldclim.overlayConfig,
+            renderedLayer: worldclim.renderedLayer,
+            isRenderingLayer: worldclim.isRenderingLayer,
+            pointResult: worldclim.pointResult,
+            isDrawingPolygon: worldclim.isDrawingPolygon,
+            draftVertices: worldclim.draftVertices,
+            activePolygon: worldclim.activePolygon,
+            batchResult: worldclim.batchResult,
+            fitBoundsTarget: worldclim.fitBoundsRequest,
+            onMapDrawClick: worldclim.handleMapDrawClick,
+            onMapDrawDoubleClick: worldclim.handleFinishDrawing,
+            onFinishDrawing: worldclim.handleFinishDrawing,
+            onUndoDraftVertex: worldclim.handleUndoDraftVertex,
+            onCancelDrawing: worldclim.handleCancelDrawing,
+          }}
         />
 
-        {/* Barra de navegación modular extensible (Territorial, Climatología, Relieve e Hidrología) */}
+        {/* Barra de navegación modular extensible (Territorial, Climatología, Relieve, Hidrología y WorldClim 2.1) */}
         <ModuleNavBar
           activeModule={activeModule}
           onSelectModule={setActiveModule}
@@ -579,10 +663,18 @@ export default function App() {
               ? hydrology.state.basinMatch.region.code
               : null
           }
+          worldclimBadge={
+            worldclim.pointResult?.status === 'ok'
+              ? `BIO1 ${formatWorldClimValue('BIO1', worldclim.pointResult.readings.BIO1.value)}°C`
+              : null
+          }
         />
 
         {/* Estado de Carga Global */}
-        {isLoading && activeModule !== 'relief' && activeModule !== 'hydrology' && (
+        {isLoading &&
+          activeModule !== 'relief' &&
+          activeModule !== 'hydrology' &&
+          activeModule !== 'worldclim' && (
           <div className="mb-4 flex items-center justify-center space-x-2 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-medium animate-pulse">
             <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
             <span>Calculando coordenadas UTM, altitud msnm, clima según Enriqueta García y rumbos...</span>
@@ -604,6 +696,14 @@ export default function App() {
           />
         )}
 
+        <Suspense
+          fallback={
+            <div className="mb-4 flex items-center justify-center space-x-2 p-6 bg-white border border-slate-200 rounded-xl text-slate-600 text-xs font-medium shadow-xs">
+              <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+              <span>Cargando módulo temático...</span>
+            </div>
+          }
+        >
         {report && activeModule === 'climate' && (
           <ClimateModule
             report={report}
@@ -611,6 +711,8 @@ export default function App() {
             activeBasemap={activeBasemap}
             getMapViewport={getMapViewport}
             selectedLocality={selectedLocality}
+            labelsConfig={labelsConfig}
+            onLabelsWarning={setLabelsNotice}
           />
         )}
 
@@ -619,6 +721,9 @@ export default function App() {
             coordinates={coordinates}
             viewport={mapViewport}
             mapType={activeBasemap}
+            labelsConfig={labelsConfig}
+            onToggleLabelsOverlay={handleToggleLabelsOverlay}
+            onLabelsWarning={setLabelsNotice}
             sourceType={relief.sourceType}
             onSourceTypeChange={relief.setSourceType}
             sourceMetadata={relief.sourceMetadata}
@@ -678,6 +783,7 @@ export default function App() {
             state={hydrology.state}
             activeBasemap={activeBasemap}
             getMapViewport={getMapViewport}
+            labelsConfig={labelsConfig}
             onReferenceYearChange={hydrology.setReferenceYear}
             onRefresh={hydrology.refreshAnalysis}
             onToggleWmsLayer={hydrology.toggleWmsLayer}
@@ -691,6 +797,64 @@ export default function App() {
             onClearAllUserVectorLayers={hydrology.handleClearAllUserVectorLayers}
           />
         )}
+
+        {activeModule === 'worldclim' && (
+          <WorldClimModule
+            coordinates={coordinates}
+            report={report}
+            activeBasemap={activeBasemap}
+            getMapViewport={getMapViewport}
+            conaguaBasinMatch={hydrology.state.basinMatch}
+            tileIndex={worldclim.tileIndex}
+            indexError={worldclim.indexError}
+            sourceMode={worldclim.sourceMode}
+            customSource={worldclim.customSource}
+            customSourceError={worldclim.customSourceError}
+            isLoadingCustomSource={worldclim.isLoadingCustomSource}
+            pointResult={worldclim.pointResult}
+            isLoadingPoint={worldclim.isLoadingPoint}
+            sessionPoints={worldclim.sessionPoints}
+            overlayConfig={worldclim.overlayConfig}
+            renderedLayer={worldclim.renderedLayer}
+            isRenderingLayer={worldclim.isRenderingLayer}
+            layerRenderError={worldclim.layerRenderError}
+            isDrawingPolygon={worldclim.isDrawingPolygon}
+            draftVertices={worldclim.draftVertices}
+            activePolygon={worldclim.activePolygon}
+            uploadedFeatureOptions={worldclim.uploadedFeatureOptions}
+            uploadedFileName={worldclim.uploadedFileName}
+            zonalResult={worldclim.zonalResult}
+            isComputingZonal={worldclim.isComputingZonal}
+            zonalProgress={worldclim.zonalProgress}
+            zonalError={worldclim.zonalError}
+            csvPreview={worldclim.csvPreview}
+            batchResult={worldclim.batchResult}
+            isProcessingBatch={worldclim.isProcessingBatch}
+            batchProgress={worldclim.batchProgress}
+            batchError={worldclim.batchError}
+            cacheStats={worldclim.cacheStats}
+            onRefreshPoint={() => void worldclim.runPointQuery(coordinates, true)}
+            onSelectCoordinates={handleSelectLocation}
+            onSelectMapVariable={worldclim.selectMapVariable}
+            onUpdateOverlayConfig={worldclim.updateOverlayConfig}
+            onLoadLocalGeoTiff={worldclim.handleLoadLocalGeoTiff}
+            onLoadCustomUrl={worldclim.handleLoadCustomUrl}
+            onUseStaticTiles={worldclim.handleUseStaticTiles}
+            onStartDrawingPolygon={worldclim.startDrawingPolygon}
+            onCancelDrawingPolygon={worldclim.handleCancelDrawing}
+            onUploadZonalGeoJson={worldclim.handleUploadZonalGeoJson}
+            onSelectUploadedFeature={worldclim.handleSelectUploadedFeature}
+            onAnalyzeConaguaBasin={worldclim.handleAnalyzeConaguaBasin}
+            onCancelZonal={worldclim.handleCancelZonal}
+            onClearZonal={worldclim.handleClearZonal}
+            onSelectBatchFile={worldclim.handleSelectBatchFile}
+            onRunCsvWithColumns={worldclim.handleRunCsvWithColumns}
+            onClearBatch={worldclim.handleClearBatch}
+            onClearSessionPoints={worldclim.handleClearSessionPoints}
+            onFitToBounds={worldclim.requestFitToBounds}
+          />
+        )}
+        </Suspense>
       </main>
 
       <footer className="bg-slate-900 border-t border-slate-800 text-slate-400 text-xs py-4 px-4 text-center mt-auto">

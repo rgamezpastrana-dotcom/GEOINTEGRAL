@@ -1,0 +1,2248 @@
+{
+  "schemaVersion": "1.0.0",
+  "dataset": "WorldClim 2.1 Bioclimatic Variables (30 arc-seconds)",
+  "period": "1970-2000",
+  "isoCountry": "MEX",
+  "sourceUrl": "https://geodata.ucdavis.edu/climate/worldclim/2_1/tiles/iso/MEX_wc2.1_30s_bio.tif",
+  "sourceDocsUrl": "https://worldclim.org/data/worldclim21.html",
+  "bioclimDocsUrl": "https://www.worldclim.org/data/bioclim.html",
+  "sourceLastModified": "2021-11-19T20:10:39Z",
+  "sourceCorsAllowed": false,
+  "sourceRangeSupported": true,
+  "generatedAt": "2026-12-15T18:24:43.571Z",
+  "crs": "EPSG:4326",
+  "crsName": "WGS 84",
+  "rasterType": "PixelIsArea",
+  "resolutionArcSec": 30,
+  "resolutionDeg": 0.008333333333333333,
+  "approxResolutionMetersAtEquator": 927.67,
+  "width": 3840,
+  "height": 2220,
+  "bandCount": 19,
+  "bandOrder": [
+    "wc2.1_30s_bio_1",
+    "wc2.1_30s_bio_2",
+    "wc2.1_30s_bio_3",
+    "wc2.1_30s_bio_4",
+    "wc2.1_30s_bio_5",
+    "wc2.1_30s_bio_6",
+    "wc2.1_30s_bio_7",
+    "wc2.1_30s_bio_8",
+    "wc2.1_30s_bio_9",
+    "wc2.1_30s_bio_10",
+    "wc2.1_30s_bio_11",
+    "wc2.1_30s_bio_12",
+    "wc2.1_30s_bio_13",
+    "wc2.1_30s_bio_14",
+    "wc2.1_30s_bio_15",
+    "wc2.1_30s_bio_16",
+    "wc2.1_30s_bio_17",
+    "wc2.1_30s_bio_18",
+    "wc2.1_30s_bio_19"
+  ],
+  "dataType": "Float32",
+  "scaleFactor": 1,
+  "offset": 0,
+  "noDataValue": "NaN",
+  "compression": "DEFLATE",
+  "predictor": 3,
+  "interleave": "BAND",
+  "tileSizePx": 240,
+  "tileSizeDeg": 2,
+  "bounds": {
+    "west": -118.5,
+    "south": 14.5,
+    "east": -86.5,
+    "north": 33
+  },
+  "bandStats": [
+    {
+      "band": 1,
+      "name": "wc2.1_30s_bio_1",
+      "min": 2.05,
+      "max": 28.754168
+    },
+    {
+      "band": 2,
+      "name": "wc2.1_30s_bio_2",
+      "min": 3.741667,
+      "max": 21.358334
+    },
+    {
+      "band": 3,
+      "name": "wc2.1_30s_bio_3",
+      "min": 25.904978,
+      "max": 88.148148
+    },
+    {
+      "band": 4,
+      "name": "wc2.1_30s_bio_4",
+      "min": 33.650963,
+      "max": 853.502014
+    },
+    {
+      "band": 5,
+      "name": "wc2.1_30s_bio_5",
+      "min": 9.4,
+      "max": 43.900002
+    },
+    {
+      "band": 6,
+      "name": "wc2.1_30s_bio_6",
+      "min": -8.4,
+      "max": 23.5
+    },
+    {
+      "band": 7,
+      "name": "wc2.1_30s_bio_7",
+      "min": 8.1,
+      "max": 40.900002
+    },
+    {
+      "band": 8,
+      "name": "wc2.1_30s_bio_8",
+      "min": 1.983333,
+      "max": 33.616669
+    },
+    {
+      "band": 9,
+      "name": "wc2.1_30s_bio_9",
+      "min": 1.416667,
+      "max": 29.933332
+    },
+    {
+      "band": 10,
+      "name": "wc2.1_30s_bio_10",
+      "min": 2.766667,
+      "max": 34.166668
+    },
+    {
+      "band": 11,
+      "name": "wc2.1_30s_bio_11",
+      "min": -0.566667,
+      "max": 27.85
+    },
+    {
+      "band": 12,
+      "name": "wc2.1_30s_bio_12",
+      "min": 44,
+      "max": 5355
+    },
+    {
+      "band": 13,
+      "name": "wc2.1_30s_bio_13",
+      "min": 9,
+      "max": 967
+    },
+    {
+      "band": 14,
+      "name": "wc2.1_30s_bio_14",
+      "min": 0,
+      "max": 172
+    },
+    {
+      "band": 15,
+      "name": "wc2.1_30s_bio_15",
+      "min": 8.610419,
+      "max": 142.286438
+    },
+    {
+      "band": 16,
+      "name": "wc2.1_30s_bio_16",
+      "min": 20,
+      "max": 2561
+    },
+    {
+      "band": 17,
+      "name": "wc2.1_30s_bio_17",
+      "min": 0,
+      "max": 577
+    },
+    {
+      "band": 18,
+      "name": "wc2.1_30s_bio_18",
+      "min": 3,
+      "max": 1557
+    },
+    {
+      "band": 19,
+      "name": "wc2.1_30s_bio_19",
+      "min": 0,
+      "max": 976
+    }
+  ],
+  "summary": {
+    "totalGridCells": 160,
+    "tileCount": 103,
+    "skippedOceanTiles": 57,
+    "totalSizeBytes": 96970769,
+    "totalSizeMB": 92.48,
+    "maxTileSizeBytes": 1758433,
+    "maxTileSizeMB": 1.68,
+    "githubPagesSingleFileLimitMB": 100,
+    "githubPagesSiteLimitMB": 1024,
+    "withinGitHubPagesLimits": true
+  },
+  "tiles": [
+    {
+      "id": "r00_c00",
+      "row": 0,
+      "col": 0,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c00.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 0,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -118.5,
+        "south": 31,
+        "east": -116.5,
+        "north": 33
+      },
+      "validPixels": 10075,
+      "totalPixels": 57600,
+      "coveragePct": 17.49,
+      "sizeBytes": 339461
+    },
+    {
+      "id": "r00_c01",
+      "row": 0,
+      "col": 1,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c01.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 240,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -116.5,
+        "south": 31,
+        "east": -114.5,
+        "north": 33
+      },
+      "validPixels": 53218,
+      "totalPixels": 57600,
+      "coveragePct": 92.39,
+      "sizeBytes": 1307007
+    },
+    {
+      "id": "r00_c02",
+      "row": 0,
+      "col": 2,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c02.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 480,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -114.5,
+        "south": 31,
+        "east": -112.5,
+        "north": 33
+      },
+      "validPixels": 48485,
+      "totalPixels": 57600,
+      "coveragePct": 84.18,
+      "sizeBytes": 1048394
+    },
+    {
+      "id": "r00_c03",
+      "row": 0,
+      "col": 3,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c03.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 720,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -112.5,
+        "south": 31,
+        "east": -110.5,
+        "north": 33
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1362921
+    },
+    {
+      "id": "r00_c04",
+      "row": 0,
+      "col": 4,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c04.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 960,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -110.5,
+        "south": 31,
+        "east": -108.5,
+        "north": 33
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1433361
+    },
+    {
+      "id": "r00_c05",
+      "row": 0,
+      "col": 5,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c05.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1200,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -108.5,
+        "south": 31,
+        "east": -106.5,
+        "north": 33
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1247337
+    },
+    {
+      "id": "r00_c06",
+      "row": 0,
+      "col": 6,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c06.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1440,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -106.5,
+        "south": 31,
+        "east": -104.5,
+        "north": 33
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1304229
+    },
+    {
+      "id": "r00_c07",
+      "row": 0,
+      "col": 7,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c07.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1680,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -104.5,
+        "south": 31,
+        "east": -102.5,
+        "north": 33
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1064299
+    },
+    {
+      "id": "r00_c08",
+      "row": 0,
+      "col": 8,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c08.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1920,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -102.5,
+        "south": 31,
+        "east": -100.5,
+        "north": 33
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1083076
+    },
+    {
+      "id": "r00_c09",
+      "row": 0,
+      "col": 9,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c09.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2160,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -100.5,
+        "south": 31,
+        "east": -98.5,
+        "north": 33
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1096015
+    },
+    {
+      "id": "r00_c10",
+      "row": 0,
+      "col": 10,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c10.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2400,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -98.5,
+        "south": 31,
+        "east": -96.5,
+        "north": 33
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1127381
+    },
+    {
+      "id": "r00_c11",
+      "row": 0,
+      "col": 11,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c11.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2640,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -96.5,
+        "south": 31,
+        "east": -94.5,
+        "north": 33
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1109713
+    },
+    {
+      "id": "r00_c12",
+      "row": 0,
+      "col": 12,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c12.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2880,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -94.5,
+        "south": 31,
+        "east": -92.5,
+        "north": 33
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1120899
+    },
+    {
+      "id": "r00_c13",
+      "row": 0,
+      "col": 13,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c13.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3120,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -92.5,
+        "south": 31,
+        "east": -90.5,
+        "north": 33
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1119254
+    },
+    {
+      "id": "r00_c14",
+      "row": 0,
+      "col": 14,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c14.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3360,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -90.5,
+        "south": 31,
+        "east": -88.5,
+        "north": 33
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1145879
+    },
+    {
+      "id": "r00_c15",
+      "row": 0,
+      "col": 15,
+      "path": "data/worldclim21/tiles/wc21_mex_r00_c15.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3600,
+      "rowOffset": 0,
+      "bounds": {
+        "west": -88.5,
+        "south": 31,
+        "east": -86.5,
+        "north": 33
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1171392
+    },
+    {
+      "id": "r01_c00",
+      "row": 1,
+      "col": 0,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c00.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 0,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -118.5,
+        "south": 29,
+        "east": -116.5,
+        "north": 31
+      },
+      "validPixels": 230,
+      "totalPixels": 57600,
+      "coveragePct": 0.4,
+      "sizeBytes": 37040
+    },
+    {
+      "id": "r01_c01",
+      "row": 1,
+      "col": 1,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c01.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 240,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -116.5,
+        "south": 29,
+        "east": -114.5,
+        "north": 31
+      },
+      "validPixels": 29389,
+      "totalPixels": 57600,
+      "coveragePct": 51.02,
+      "sizeBytes": 809965
+    },
+    {
+      "id": "r01_c02",
+      "row": 1,
+      "col": 2,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c02.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 480,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -114.5,
+        "south": 29,
+        "east": -112.5,
+        "north": 31
+      },
+      "validPixels": 16147,
+      "totalPixels": 57600,
+      "coveragePct": 28.03,
+      "sizeBytes": 470482
+    },
+    {
+      "id": "r01_c03",
+      "row": 1,
+      "col": 3,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c03.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 720,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -112.5,
+        "south": 29,
+        "east": -110.5,
+        "north": 31
+      },
+      "validPixels": 56558,
+      "totalPixels": 57600,
+      "coveragePct": 98.19,
+      "sizeBytes": 1307387
+    },
+    {
+      "id": "r01_c04",
+      "row": 1,
+      "col": 4,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c04.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 960,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -110.5,
+        "south": 29,
+        "east": -108.5,
+        "north": 31
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1628619
+    },
+    {
+      "id": "r01_c05",
+      "row": 1,
+      "col": 5,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c05.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1200,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -108.5,
+        "south": 29,
+        "east": -106.5,
+        "north": 31
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1374122
+    },
+    {
+      "id": "r01_c06",
+      "row": 1,
+      "col": 6,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c06.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1440,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -106.5,
+        "south": 29,
+        "east": -104.5,
+        "north": 31
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1351161
+    },
+    {
+      "id": "r01_c07",
+      "row": 1,
+      "col": 7,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c07.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1680,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -104.5,
+        "south": 29,
+        "east": -102.5,
+        "north": 31
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1360931
+    },
+    {
+      "id": "r01_c08",
+      "row": 1,
+      "col": 8,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c08.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1920,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -102.5,
+        "south": 29,
+        "east": -100.5,
+        "north": 31
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1198844
+    },
+    {
+      "id": "r01_c09",
+      "row": 1,
+      "col": 9,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c09.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2160,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -100.5,
+        "south": 29,
+        "east": -98.5,
+        "north": 31
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1168503
+    },
+    {
+      "id": "r01_c10",
+      "row": 1,
+      "col": 10,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c10.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2400,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -98.5,
+        "south": 29,
+        "east": -96.5,
+        "north": 31
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1106520
+    },
+    {
+      "id": "r01_c11",
+      "row": 1,
+      "col": 11,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c11.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2640,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -96.5,
+        "south": 29,
+        "east": -94.5,
+        "north": 31
+      },
+      "validPixels": 52929,
+      "totalPixels": 57600,
+      "coveragePct": 91.89,
+      "sizeBytes": 1067531
+    },
+    {
+      "id": "r01_c12",
+      "row": 1,
+      "col": 12,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c12.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2880,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -94.5,
+        "south": 29,
+        "east": -92.5,
+        "north": 31
+      },
+      "validPixels": 38012,
+      "totalPixels": 57600,
+      "coveragePct": 65.99,
+      "sizeBytes": 718847
+    },
+    {
+      "id": "r01_c13",
+      "row": 1,
+      "col": 13,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c13.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3120,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -92.5,
+        "south": 29,
+        "east": -90.5,
+        "north": 31
+      },
+      "validPixels": 44304,
+      "totalPixels": 57600,
+      "coveragePct": 76.92,
+      "sizeBytes": 904139
+    },
+    {
+      "id": "r01_c14",
+      "row": 1,
+      "col": 14,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c14.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3360,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -90.5,
+        "south": 29,
+        "east": -88.5,
+        "north": 31
+      },
+      "validPixels": 33472,
+      "totalPixels": 57600,
+      "coveragePct": 58.11,
+      "sizeBytes": 794555
+    },
+    {
+      "id": "r01_c15",
+      "row": 1,
+      "col": 15,
+      "path": "data/worldclim21/tiles/wc21_mex_r01_c15.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3600,
+      "rowOffset": 240,
+      "bounds": {
+        "west": -88.5,
+        "south": 29,
+        "east": -86.5,
+        "north": 31
+      },
+      "validPixels": 17291,
+      "totalPixels": 57600,
+      "coveragePct": 30.02,
+      "sizeBytes": 427014
+    },
+    {
+      "id": "r02_c00",
+      "row": 2,
+      "col": 0,
+      "path": "data/worldclim21/tiles/wc21_mex_r02_c00.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 0,
+      "rowOffset": 480,
+      "bounds": {
+        "west": -118.5,
+        "south": 27,
+        "east": -116.5,
+        "north": 29
+      },
+      "validPixels": 105,
+      "totalPixels": 57600,
+      "coveragePct": 0.18,
+      "sizeBytes": 30006
+    },
+    {
+      "id": "r02_c01",
+      "row": 2,
+      "col": 1,
+      "path": "data/worldclim21/tiles/wc21_mex_r02_c01.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 240,
+      "rowOffset": 480,
+      "bounds": {
+        "west": -116.5,
+        "south": 27,
+        "east": -114.5,
+        "north": 29
+      },
+      "validPixels": 2334,
+      "totalPixels": 57600,
+      "coveragePct": 4.05,
+      "sizeBytes": 113384
+    },
+    {
+      "id": "r02_c02",
+      "row": 2,
+      "col": 2,
+      "path": "data/worldclim21/tiles/wc21_mex_r02_c02.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 480,
+      "rowOffset": 480,
+      "bounds": {
+        "west": -114.5,
+        "south": 27,
+        "east": -112.5,
+        "north": 29
+      },
+      "validPixels": 41766,
+      "totalPixels": 57600,
+      "coveragePct": 72.51,
+      "sizeBytes": 1082718
+    },
+    {
+      "id": "r02_c03",
+      "row": 2,
+      "col": 3,
+      "path": "data/worldclim21/tiles/wc21_mex_r02_c03.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 720,
+      "rowOffset": 480,
+      "bounds": {
+        "west": -112.5,
+        "south": 27,
+        "east": -110.5,
+        "north": 29
+      },
+      "validPixels": 21609,
+      "totalPixels": 57600,
+      "coveragePct": 37.52,
+      "sizeBytes": 597570
+    },
+    {
+      "id": "r02_c04",
+      "row": 2,
+      "col": 4,
+      "path": "data/worldclim21/tiles/wc21_mex_r02_c04.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 960,
+      "rowOffset": 480,
+      "bounds": {
+        "west": -110.5,
+        "south": 27,
+        "east": -108.5,
+        "north": 29
+      },
+      "validPixels": 56267,
+      "totalPixels": 57600,
+      "coveragePct": 97.69,
+      "sizeBytes": 1533702
+    },
+    {
+      "id": "r02_c05",
+      "row": 2,
+      "col": 5,
+      "path": "data/worldclim21/tiles/wc21_mex_r02_c05.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1200,
+      "rowOffset": 480,
+      "bounds": {
+        "west": -108.5,
+        "south": 27,
+        "east": -106.5,
+        "north": 29
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1590028
+    },
+    {
+      "id": "r02_c06",
+      "row": 2,
+      "col": 6,
+      "path": "data/worldclim21/tiles/wc21_mex_r02_c06.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1440,
+      "rowOffset": 480,
+      "bounds": {
+        "west": -106.5,
+        "south": 27,
+        "east": -104.5,
+        "north": 29
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1340847
+    },
+    {
+      "id": "r02_c07",
+      "row": 2,
+      "col": 7,
+      "path": "data/worldclim21/tiles/wc21_mex_r02_c07.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1680,
+      "rowOffset": 480,
+      "bounds": {
+        "west": -104.5,
+        "south": 27,
+        "east": -102.5,
+        "north": 29
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1369161
+    },
+    {
+      "id": "r02_c08",
+      "row": 2,
+      "col": 8,
+      "path": "data/worldclim21/tiles/wc21_mex_r02_c08.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1920,
+      "rowOffset": 480,
+      "bounds": {
+        "west": -102.5,
+        "south": 27,
+        "east": -100.5,
+        "north": 29
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1325221
+    },
+    {
+      "id": "r02_c09",
+      "row": 2,
+      "col": 9,
+      "path": "data/worldclim21/tiles/wc21_mex_r02_c09.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2160,
+      "rowOffset": 480,
+      "bounds": {
+        "west": -100.5,
+        "south": 27,
+        "east": -98.5,
+        "north": 29
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1035185
+    },
+    {
+      "id": "r02_c10",
+      "row": 2,
+      "col": 10,
+      "path": "data/worldclim21/tiles/wc21_mex_r02_c10.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2400,
+      "rowOffset": 480,
+      "bounds": {
+        "west": -98.5,
+        "south": 27,
+        "east": -96.5,
+        "north": 29
+      },
+      "validPixels": 43042,
+      "totalPixels": 57600,
+      "coveragePct": 74.73,
+      "sizeBytes": 905630
+    },
+    {
+      "id": "r02_c11",
+      "row": 2,
+      "col": 11,
+      "path": "data/worldclim21/tiles/wc21_mex_r02_c11.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2640,
+      "rowOffset": 480,
+      "bounds": {
+        "west": -96.5,
+        "south": 27,
+        "east": -94.5,
+        "north": 29
+      },
+      "validPixels": 5120,
+      "totalPixels": 57600,
+      "coveragePct": 8.89,
+      "sizeBytes": 168693
+    },
+    {
+      "id": "r02_c14",
+      "row": 2,
+      "col": 14,
+      "path": "data/worldclim21/tiles/wc21_mex_r02_c14.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3360,
+      "rowOffset": 480,
+      "bounds": {
+        "west": -90.5,
+        "south": 27,
+        "east": -88.5,
+        "north": 29
+      },
+      "validPixels": 19,
+      "totalPixels": 57600,
+      "coveragePct": 0.03,
+      "sizeBytes": 26228
+    },
+    {
+      "id": "r03_c02",
+      "row": 3,
+      "col": 2,
+      "path": "data/worldclim21/tiles/wc21_mex_r03_c02.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 480,
+      "rowOffset": 720,
+      "bounds": {
+        "west": -114.5,
+        "south": 25,
+        "east": -112.5,
+        "north": 27
+      },
+      "validPixels": 7125,
+      "totalPixels": 57600,
+      "coveragePct": 12.37,
+      "sizeBytes": 228234
+    },
+    {
+      "id": "r03_c03",
+      "row": 3,
+      "col": 3,
+      "path": "data/worldclim21/tiles/wc21_mex_r03_c03.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 720,
+      "rowOffset": 720,
+      "bounds": {
+        "west": -112.5,
+        "south": 25,
+        "east": -110.5,
+        "north": 27
+      },
+      "validPixels": 27957,
+      "totalPixels": 57600,
+      "coveragePct": 48.54,
+      "sizeBytes": 805254
+    },
+    {
+      "id": "r03_c04",
+      "row": 3,
+      "col": 4,
+      "path": "data/worldclim21/tiles/wc21_mex_r03_c04.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 960,
+      "rowOffset": 720,
+      "bounds": {
+        "west": -110.5,
+        "south": 25,
+        "east": -108.5,
+        "north": 27
+      },
+      "validPixels": 20136,
+      "totalPixels": 57600,
+      "coveragePct": 34.96,
+      "sizeBytes": 541342
+    },
+    {
+      "id": "r03_c05",
+      "row": 3,
+      "col": 5,
+      "path": "data/worldclim21/tiles/wc21_mex_r03_c05.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1200,
+      "rowOffset": 720,
+      "bounds": {
+        "west": -108.5,
+        "south": 25,
+        "east": -106.5,
+        "north": 27
+      },
+      "validPixels": 56514,
+      "totalPixels": 57600,
+      "coveragePct": 98.11,
+      "sizeBytes": 1637398
+    },
+    {
+      "id": "r03_c06",
+      "row": 3,
+      "col": 6,
+      "path": "data/worldclim21/tiles/wc21_mex_r03_c06.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1440,
+      "rowOffset": 720,
+      "bounds": {
+        "west": -106.5,
+        "south": 25,
+        "east": -104.5,
+        "north": 27
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1559219
+    },
+    {
+      "id": "r03_c07",
+      "row": 3,
+      "col": 7,
+      "path": "data/worldclim21/tiles/wc21_mex_r03_c07.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1680,
+      "rowOffset": 720,
+      "bounds": {
+        "west": -104.5,
+        "south": 25,
+        "east": -102.5,
+        "north": 27
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1351178
+    },
+    {
+      "id": "r03_c08",
+      "row": 3,
+      "col": 8,
+      "path": "data/worldclim21/tiles/wc21_mex_r03_c08.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1920,
+      "rowOffset": 720,
+      "bounds": {
+        "west": -102.5,
+        "south": 25,
+        "east": -100.5,
+        "north": 27
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1429602
+    },
+    {
+      "id": "r03_c09",
+      "row": 3,
+      "col": 9,
+      "path": "data/worldclim21/tiles/wc21_mex_r03_c09.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2160,
+      "rowOffset": 720,
+      "bounds": {
+        "west": -100.5,
+        "south": 25,
+        "east": -98.5,
+        "north": 27
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1240445
+    },
+    {
+      "id": "r03_c10",
+      "row": 3,
+      "col": 10,
+      "path": "data/worldclim21/tiles/wc21_mex_r03_c10.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2400,
+      "rowOffset": 720,
+      "bounds": {
+        "west": -98.5,
+        "south": 25,
+        "east": -96.5,
+        "north": 27
+      },
+      "validPixels": 32362,
+      "totalPixels": 57600,
+      "coveragePct": 56.18,
+      "sizeBytes": 706295
+    },
+    {
+      "id": "r04_c03",
+      "row": 4,
+      "col": 3,
+      "path": "data/worldclim21/tiles/wc21_mex_r04_c03.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 720,
+      "rowOffset": 960,
+      "bounds": {
+        "west": -112.5,
+        "south": 23,
+        "east": -110.5,
+        "north": 25
+      },
+      "validPixels": 15987,
+      "totalPixels": 57600,
+      "coveragePct": 27.76,
+      "sizeBytes": 447176
+    },
+    {
+      "id": "r04_c04",
+      "row": 4,
+      "col": 4,
+      "path": "data/worldclim21/tiles/wc21_mex_r04_c04.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 960,
+      "rowOffset": 960,
+      "bounds": {
+        "west": -110.5,
+        "south": 23,
+        "east": -108.5,
+        "north": 25
+      },
+      "validPixels": 12416,
+      "totalPixels": 57600,
+      "coveragePct": 21.56,
+      "sizeBytes": 410621
+    },
+    {
+      "id": "r04_c05",
+      "row": 4,
+      "col": 5,
+      "path": "data/worldclim21/tiles/wc21_mex_r04_c05.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1200,
+      "rowOffset": 960,
+      "bounds": {
+        "west": -108.5,
+        "south": 23,
+        "east": -106.5,
+        "north": 25
+      },
+      "validPixels": 19591,
+      "totalPixels": 57600,
+      "coveragePct": 34.01,
+      "sizeBytes": 592415
+    },
+    {
+      "id": "r04_c06",
+      "row": 4,
+      "col": 6,
+      "path": "data/worldclim21/tiles/wc21_mex_r04_c06.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1440,
+      "rowOffset": 960,
+      "bounds": {
+        "west": -106.5,
+        "south": 23,
+        "east": -104.5,
+        "north": 25
+      },
+      "validPixels": 56926,
+      "totalPixels": 57600,
+      "coveragePct": 98.83,
+      "sizeBytes": 1707896
+    },
+    {
+      "id": "r04_c07",
+      "row": 4,
+      "col": 7,
+      "path": "data/worldclim21/tiles/wc21_mex_r04_c07.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1680,
+      "rowOffset": 960,
+      "bounds": {
+        "west": -104.5,
+        "south": 23,
+        "east": -102.5,
+        "north": 25
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1414157
+    },
+    {
+      "id": "r04_c08",
+      "row": 4,
+      "col": 8,
+      "path": "data/worldclim21/tiles/wc21_mex_r04_c08.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1920,
+      "rowOffset": 960,
+      "bounds": {
+        "west": -102.5,
+        "south": 23,
+        "east": -100.5,
+        "north": 25
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1300003
+    },
+    {
+      "id": "r04_c09",
+      "row": 4,
+      "col": 9,
+      "path": "data/worldclim21/tiles/wc21_mex_r04_c09.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2160,
+      "rowOffset": 960,
+      "bounds": {
+        "west": -100.5,
+        "south": 23,
+        "east": -98.5,
+        "north": 25
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1494974
+    },
+    {
+      "id": "r04_c10",
+      "row": 4,
+      "col": 10,
+      "path": "data/worldclim21/tiles/wc21_mex_r04_c10.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2400,
+      "rowOffset": 960,
+      "bounds": {
+        "west": -98.5,
+        "south": 23,
+        "east": -96.5,
+        "north": 25
+      },
+      "validPixels": 21481,
+      "totalPixels": 57600,
+      "coveragePct": 37.29,
+      "sizeBytes": 550285
+    },
+    {
+      "id": "r05_c04",
+      "row": 5,
+      "col": 4,
+      "path": "data/worldclim21/tiles/wc21_mex_r05_c04.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 960,
+      "rowOffset": 1200,
+      "bounds": {
+        "west": -110.5,
+        "south": 21,
+        "east": -108.5,
+        "north": 23
+      },
+      "validPixels": 411,
+      "totalPixels": 57600,
+      "coveragePct": 0.71,
+      "sizeBytes": 41172
+    },
+    {
+      "id": "r05_c05",
+      "row": 5,
+      "col": 5,
+      "path": "data/worldclim21/tiles/wc21_mex_r05_c05.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1200,
+      "rowOffset": 1200,
+      "bounds": {
+        "west": -108.5,
+        "south": 21,
+        "east": -106.5,
+        "north": 23
+      },
+      "validPixels": 191,
+      "totalPixels": 57600,
+      "coveragePct": 0.33,
+      "sizeBytes": 34853
+    },
+    {
+      "id": "r05_c06",
+      "row": 5,
+      "col": 6,
+      "path": "data/worldclim21/tiles/wc21_mex_r05_c06.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1440,
+      "rowOffset": 1200,
+      "bounds": {
+        "west": -106.5,
+        "south": 21,
+        "east": -104.5,
+        "north": 23
+      },
+      "validPixels": 31023,
+      "totalPixels": 57600,
+      "coveragePct": 53.86,
+      "sizeBytes": 953550
+    },
+    {
+      "id": "r05_c07",
+      "row": 5,
+      "col": 7,
+      "path": "data/worldclim21/tiles/wc21_mex_r05_c07.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1680,
+      "rowOffset": 1200,
+      "bounds": {
+        "west": -104.5,
+        "south": 21,
+        "east": -102.5,
+        "north": 23
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1631824
+    },
+    {
+      "id": "r05_c08",
+      "row": 5,
+      "col": 8,
+      "path": "data/worldclim21/tiles/wc21_mex_r05_c08.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1920,
+      "rowOffset": 1200,
+      "bounds": {
+        "west": -102.5,
+        "south": 21,
+        "east": -100.5,
+        "north": 23
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1375871
+    },
+    {
+      "id": "r05_c09",
+      "row": 5,
+      "col": 9,
+      "path": "data/worldclim21/tiles/wc21_mex_r05_c09.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2160,
+      "rowOffset": 1200,
+      "bounds": {
+        "west": -100.5,
+        "south": 21,
+        "east": -98.5,
+        "north": 23
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1590415
+    },
+    {
+      "id": "r05_c10",
+      "row": 5,
+      "col": 10,
+      "path": "data/worldclim21/tiles/wc21_mex_r05_c10.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2400,
+      "rowOffset": 1200,
+      "bounds": {
+        "west": -98.5,
+        "south": 21,
+        "east": -96.5,
+        "north": 23
+      },
+      "validPixels": 23955,
+      "totalPixels": 57600,
+      "coveragePct": 41.59,
+      "sizeBytes": 638610
+    },
+    {
+      "id": "r05_c14",
+      "row": 5,
+      "col": 14,
+      "path": "data/worldclim21/tiles/wc21_mex_r05_c14.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3360,
+      "rowOffset": 1200,
+      "bounds": {
+        "west": -90.5,
+        "south": 21,
+        "east": -88.5,
+        "north": 23
+      },
+      "validPixels": 8092,
+      "totalPixels": 57600,
+      "coveragePct": 14.05,
+      "sizeBytes": 187701
+    },
+    {
+      "id": "r05_c15",
+      "row": 5,
+      "col": 15,
+      "path": "data/worldclim21/tiles/wc21_mex_r05_c15.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3600,
+      "rowOffset": 1200,
+      "bounds": {
+        "west": -88.5,
+        "south": 21,
+        "east": -86.5,
+        "north": 23
+      },
+      "validPixels": 12650,
+      "totalPixels": 57600,
+      "coveragePct": 21.96,
+      "sizeBytes": 297000
+    },
+    {
+      "id": "r06_c03",
+      "row": 6,
+      "col": 3,
+      "path": "data/worldclim21/tiles/wc21_mex_r06_c03.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 720,
+      "rowOffset": 1440,
+      "bounds": {
+        "west": -112.5,
+        "south": 19,
+        "east": -110.5,
+        "north": 21
+      },
+      "validPixels": 13,
+      "totalPixels": 57600,
+      "coveragePct": 0.02,
+      "sizeBytes": 24865
+    },
+    {
+      "id": "r06_c06",
+      "row": 6,
+      "col": 6,
+      "path": "data/worldclim21/tiles/wc21_mex_r06_c06.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1440,
+      "rowOffset": 1440,
+      "bounds": {
+        "west": -106.5,
+        "south": 19,
+        "east": -104.5,
+        "north": 21
+      },
+      "validPixels": 21742,
+      "totalPixels": 57600,
+      "coveragePct": 37.75,
+      "sizeBytes": 716521
+    },
+    {
+      "id": "r06_c07",
+      "row": 6,
+      "col": 7,
+      "path": "data/worldclim21/tiles/wc21_mex_r06_c07.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1680,
+      "rowOffset": 1440,
+      "bounds": {
+        "west": -104.5,
+        "south": 19,
+        "east": -102.5,
+        "north": 21
+      },
+      "validPixels": 57310,
+      "totalPixels": 57600,
+      "coveragePct": 99.5,
+      "sizeBytes": 1603366
+    },
+    {
+      "id": "r06_c08",
+      "row": 6,
+      "col": 8,
+      "path": "data/worldclim21/tiles/wc21_mex_r06_c08.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1920,
+      "rowOffset": 1440,
+      "bounds": {
+        "west": -102.5,
+        "south": 19,
+        "east": -100.5,
+        "north": 21
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1501028
+    },
+    {
+      "id": "r06_c09",
+      "row": 6,
+      "col": 9,
+      "path": "data/worldclim21/tiles/wc21_mex_r06_c09.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2160,
+      "rowOffset": 1440,
+      "bounds": {
+        "west": -100.5,
+        "south": 19,
+        "east": -98.5,
+        "north": 21
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1625699
+    },
+    {
+      "id": "r06_c10",
+      "row": 6,
+      "col": 10,
+      "path": "data/worldclim21/tiles/wc21_mex_r06_c10.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2400,
+      "rowOffset": 1440,
+      "bounds": {
+        "west": -98.5,
+        "south": 19,
+        "east": -96.5,
+        "north": 21
+      },
+      "validPixels": 50364,
+      "totalPixels": 57600,
+      "coveragePct": 87.44,
+      "sizeBytes": 1497209
+    },
+    {
+      "id": "r06_c11",
+      "row": 6,
+      "col": 11,
+      "path": "data/worldclim21/tiles/wc21_mex_r06_c11.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2640,
+      "rowOffset": 1440,
+      "bounds": {
+        "west": -96.5,
+        "south": 19,
+        "east": -94.5,
+        "north": 21
+      },
+      "validPixels": 2766,
+      "totalPixels": 57600,
+      "coveragePct": 4.8,
+      "sizeBytes": 113395
+    },
+    {
+      "id": "r06_c13",
+      "row": 6,
+      "col": 13,
+      "path": "data/worldclim21/tiles/wc21_mex_r06_c13.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3120,
+      "rowOffset": 1440,
+      "bounds": {
+        "west": -92.5,
+        "south": 19,
+        "east": -90.5,
+        "north": 21
+      },
+      "validPixels": 3475,
+      "totalPixels": 57600,
+      "coveragePct": 6.03,
+      "sizeBytes": 121480
+    },
+    {
+      "id": "r06_c14",
+      "row": 6,
+      "col": 14,
+      "path": "data/worldclim21/tiles/wc21_mex_r06_c14.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3360,
+      "rowOffset": 1440,
+      "bounds": {
+        "west": -90.5,
+        "south": 19,
+        "east": -88.5,
+        "north": 21
+      },
+      "validPixels": 56898,
+      "totalPixels": 57600,
+      "coveragePct": 98.78,
+      "sizeBytes": 1126022
+    },
+    {
+      "id": "r06_c15",
+      "row": 6,
+      "col": 15,
+      "path": "data/worldclim21/tiles/wc21_mex_r06_c15.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3600,
+      "rowOffset": 1440,
+      "bounds": {
+        "west": -88.5,
+        "south": 19,
+        "east": -86.5,
+        "north": 21
+      },
+      "validPixels": 33105,
+      "totalPixels": 57600,
+      "coveragePct": 57.47,
+      "sizeBytes": 706133
+    },
+    {
+      "id": "r07_c01",
+      "row": 7,
+      "col": 1,
+      "path": "data/worldclim21/tiles/wc21_mex_r07_c01.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 240,
+      "rowOffset": 1680,
+      "bounds": {
+        "west": -116.5,
+        "south": 17,
+        "east": -114.5,
+        "north": 19
+      },
+      "validPixels": 24,
+      "totalPixels": 57600,
+      "coveragePct": 0.04,
+      "sizeBytes": 25309
+    },
+    {
+      "id": "r07_c03",
+      "row": 7,
+      "col": 3,
+      "path": "data/worldclim21/tiles/wc21_mex_r07_c03.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 720,
+      "rowOffset": 1680,
+      "bounds": {
+        "west": -112.5,
+        "south": 17,
+        "east": -110.5,
+        "north": 19
+      },
+      "validPixels": 169,
+      "totalPixels": 57600,
+      "coveragePct": 0.29,
+      "sizeBytes": 34010
+    },
+    {
+      "id": "r07_c07",
+      "row": 7,
+      "col": 7,
+      "path": "data/worldclim21/tiles/wc21_mex_r07_c07.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1680,
+      "rowOffset": 1680,
+      "bounds": {
+        "west": -104.5,
+        "south": 17,
+        "east": -102.5,
+        "north": 19
+      },
+      "validPixels": 14652,
+      "totalPixels": 57600,
+      "coveragePct": 25.44,
+      "sizeBytes": 476848
+    },
+    {
+      "id": "r07_c08",
+      "row": 7,
+      "col": 8,
+      "path": "data/worldclim21/tiles/wc21_mex_r07_c08.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 1920,
+      "rowOffset": 1680,
+      "bounds": {
+        "west": -102.5,
+        "south": 17,
+        "east": -100.5,
+        "north": 19
+      },
+      "validPixels": 40481,
+      "totalPixels": 57600,
+      "coveragePct": 70.28,
+      "sizeBytes": 1194335
+    },
+    {
+      "id": "r07_c09",
+      "row": 7,
+      "col": 9,
+      "path": "data/worldclim21/tiles/wc21_mex_r07_c09.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2160,
+      "rowOffset": 1680,
+      "bounds": {
+        "west": -100.5,
+        "south": 17,
+        "east": -98.5,
+        "north": 19
+      },
+      "validPixels": 57448,
+      "totalPixels": 57600,
+      "coveragePct": 99.74,
+      "sizeBytes": 1694921
+    },
+    {
+      "id": "r07_c10",
+      "row": 7,
+      "col": 10,
+      "path": "data/worldclim21/tiles/wc21_mex_r07_c10.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2400,
+      "rowOffset": 1680,
+      "bounds": {
+        "west": -98.5,
+        "south": 17,
+        "east": -96.5,
+        "north": 19
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1758433
+    },
+    {
+      "id": "r07_c11",
+      "row": 7,
+      "col": 11,
+      "path": "data/worldclim21/tiles/wc21_mex_r07_c11.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2640,
+      "rowOffset": 1680,
+      "bounds": {
+        "west": -96.5,
+        "south": 17,
+        "east": -94.5,
+        "north": 19
+      },
+      "validPixels": 49447,
+      "totalPixels": 57600,
+      "coveragePct": 85.85,
+      "sizeBytes": 1303990
+    },
+    {
+      "id": "r07_c12",
+      "row": 7,
+      "col": 12,
+      "path": "data/worldclim21/tiles/wc21_mex_r07_c12.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2880,
+      "rowOffset": 1680,
+      "bounds": {
+        "west": -94.5,
+        "south": 17,
+        "east": -92.5,
+        "north": 19
+      },
+      "validPixels": 39281,
+      "totalPixels": 57600,
+      "coveragePct": 68.2,
+      "sizeBytes": 1010126
+    },
+    {
+      "id": "r07_c13",
+      "row": 7,
+      "col": 13,
+      "path": "data/worldclim21/tiles/wc21_mex_r07_c13.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3120,
+      "rowOffset": 1680,
+      "bounds": {
+        "west": -92.5,
+        "south": 17,
+        "east": -90.5,
+        "north": 19
+      },
+      "validPixels": 50538,
+      "totalPixels": 57600,
+      "coveragePct": 87.74,
+      "sizeBytes": 1139081
+    },
+    {
+      "id": "r07_c14",
+      "row": 7,
+      "col": 14,
+      "path": "data/worldclim21/tiles/wc21_mex_r07_c14.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3360,
+      "rowOffset": 1680,
+      "bounds": {
+        "west": -90.5,
+        "south": 17,
+        "east": -88.5,
+        "north": 19
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1251124
+    },
+    {
+      "id": "r07_c15",
+      "row": 7,
+      "col": 15,
+      "path": "data/worldclim21/tiles/wc21_mex_r07_c15.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3600,
+      "rowOffset": 1680,
+      "bounds": {
+        "west": -88.5,
+        "south": 17,
+        "east": -86.5,
+        "north": 19
+      },
+      "validPixels": 11977,
+      "totalPixels": 57600,
+      "coveragePct": 20.79,
+      "sizeBytes": 379098
+    },
+    {
+      "id": "r08_c09",
+      "row": 8,
+      "col": 9,
+      "path": "data/worldclim21/tiles/wc21_mex_r08_c09.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2160,
+      "rowOffset": 1920,
+      "bounds": {
+        "west": -100.5,
+        "south": 15,
+        "east": -98.5,
+        "north": 17
+      },
+      "validPixels": 8300,
+      "totalPixels": 57600,
+      "coveragePct": 14.41,
+      "sizeBytes": 268468
+    },
+    {
+      "id": "r08_c10",
+      "row": 8,
+      "col": 10,
+      "path": "data/worldclim21/tiles/wc21_mex_r08_c10.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2400,
+      "rowOffset": 1920,
+      "bounds": {
+        "west": -98.5,
+        "south": 15,
+        "east": -96.5,
+        "north": 17
+      },
+      "validPixels": 29766,
+      "totalPixels": 57600,
+      "coveragePct": 51.68,
+      "sizeBytes": 910260
+    },
+    {
+      "id": "r08_c11",
+      "row": 8,
+      "col": 11,
+      "path": "data/worldclim21/tiles/wc21_mex_r08_c11.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2640,
+      "rowOffset": 1920,
+      "bounds": {
+        "west": -96.5,
+        "south": 15,
+        "east": -94.5,
+        "north": 17
+      },
+      "validPixels": 28502,
+      "totalPixels": 57600,
+      "coveragePct": 49.48,
+      "sizeBytes": 895118
+    },
+    {
+      "id": "r08_c12",
+      "row": 8,
+      "col": 12,
+      "path": "data/worldclim21/tiles/wc21_mex_r08_c12.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 2880,
+      "rowOffset": 1920,
+      "bounds": {
+        "west": -94.5,
+        "south": 15,
+        "east": -92.5,
+        "north": 17
+      },
+      "validPixels": 38222,
+      "totalPixels": 57600,
+      "coveragePct": 66.36,
+      "sizeBytes": 1156635
+    },
+    {
+      "id": "r08_c13",
+      "row": 8,
+      "col": 13,
+      "path": "data/worldclim21/tiles/wc21_mex_r08_c13.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3120,
+      "rowOffset": 1920,
+      "bounds": {
+        "west": -92.5,
+        "south": 15,
+        "east": -90.5,
+        "north": 17
+      },
+      "validPixels": 57600,
+      "totalPixels": 57600,
+      "coveragePct": 100,
+      "sizeBytes": 1712531
+    },
+    {
+      "id": "r08_c14",
+      "row": 8,
+      "col": 14,
+      "path": "data/worldclim21/tiles/wc21_mex_r08_c14.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3360,
+      "rowOffset": 1920,
+      "bounds": {
+        "west": -90.5,
+        "south": 15,
+        "east": -88.5,
+        "north": 17
+      },
+      "validPixels": 55444,
+      "totalPixels": 57600,
+      "coveragePct": 96.26,
+      "sizeBytes": 1512462
+    },
+    {
+      "id": "r08_c15",
+      "row": 8,
+      "col": 15,
+      "path": "data/worldclim21/tiles/wc21_mex_r08_c15.tif",
+      "width": 240,
+      "height": 240,
+      "colOffset": 3600,
+      "rowOffset": 1920,
+      "bounds": {
+        "west": -88.5,
+        "south": 15,
+        "east": -86.5,
+        "north": 17
+      },
+      "validPixels": 24819,
+      "totalPixels": 57600,
+      "coveragePct": 43.09,
+      "sizeBytes": 769267
+    },
+    {
+      "id": "r09_c12",
+      "row": 9,
+      "col": 12,
+      "path": "data/worldclim21/tiles/wc21_mex_r09_c12.tif",
+      "width": 240,
+      "height": 60,
+      "colOffset": 2880,
+      "rowOffset": 2160,
+      "bounds": {
+        "west": -94.5,
+        "south": 14.5,
+        "east": -92.5,
+        "north": 15
+      },
+      "validPixels": 301,
+      "totalPixels": 14400,
+      "coveragePct": 2.09,
+      "sizeBytes": 22153
+    },
+    {
+      "id": "r09_c13",
+      "row": 9,
+      "col": 13,
+      "path": "data/worldclim21/tiles/wc21_mex_r09_c13.tif",
+      "width": 240,
+      "height": 60,
+      "colOffset": 3120,
+      "rowOffset": 2160,
+      "bounds": {
+        "west": -92.5,
+        "south": 14.5,
+        "east": -90.5,
+        "north": 15
+      },
+      "validPixels": 13749,
+      "totalPixels": 14400,
+      "coveragePct": 95.48,
+      "sizeBytes": 432735
+    },
+    {
+      "id": "r09_c14",
+      "row": 9,
+      "col": 14,
+      "path": "data/worldclim21/tiles/wc21_mex_r09_c14.tif",
+      "width": 240,
+      "height": 60,
+      "colOffset": 3360,
+      "rowOffset": 2160,
+      "bounds": {
+        "west": -90.5,
+        "south": 14.5,
+        "east": -88.5,
+        "north": 15
+      },
+      "validPixels": 14400,
+      "totalPixels": 14400,
+      "coveragePct": 100,
+      "sizeBytes": 455488
+    },
+    {
+      "id": "r09_c15",
+      "row": 9,
+      "col": 15,
+      "path": "data/worldclim21/tiles/wc21_mex_r09_c15.tif",
+      "width": 240,
+      "height": 60,
+      "colOffset": 3600,
+      "rowOffset": 2160,
+      "bounds": {
+        "west": -88.5,
+        "south": 14.5,
+        "east": -86.5,
+        "north": 15
+      },
+      "validPixels": 14400,
+      "totalPixels": 14400,
+      "coveragePct": 100,
+      "sizeBytes": 440518
+    }
+  ]
+}

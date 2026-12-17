@@ -22,6 +22,8 @@ interface ClimateModuleProps {
   activeBasemap: OpenBasemapId;
   getMapViewport: () => MapViewportSnapshot;
   selectedLocality?: NearbyLocality | null;
+  labelsConfig?: import('../../types/labels').GeographicLabelsConfig;
+  onLabelsWarning?: (message: string) => void;
 }
 
 export const ClimateModule: React.FC<ClimateModuleProps> = ({
@@ -30,6 +32,8 @@ export const ClimateModule: React.FC<ClimateModuleProps> = ({
   activeBasemap,
   getMapViewport,
   selectedLocality,
+  labelsConfig,
+  onLabelsWarning,
 }) => {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [pdfError, setPdfError] = useState<{
@@ -77,15 +81,19 @@ export const ClimateModule: React.FC<ClimateModuleProps> = ({
         if (overrideBasemap === null) {
           await exportClimateModuleToPdf300Dpi(report, undefined, bioclimateContext);
         } else {
-          await exportClimateModuleToPdf300Dpi(
+          const res = await exportClimateModuleToPdf300Dpi(
             report,
             {
               viewport: getMapViewport(),
               mapType: overrideBasemap ?? activeBasemap,
               selectedLocality,
+              labelsConfig,
             },
             bioclimateContext
           );
+          if (res?.labelsWarning) {
+            onLabelsWarning?.(res.labelsWarning);
+          }
         }
       } catch (err) {
         if (err instanceof MapExportError) {

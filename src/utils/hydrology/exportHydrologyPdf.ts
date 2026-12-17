@@ -26,6 +26,7 @@ interface ExportHydrologyPdfParams {
   userVectorLayerVisibility?: Record<UserHydroLayerCategory, boolean>;
   activeBasemap: OpenBasemapId;
   viewport: MapViewportSnapshot;
+  labelsConfig?: import('../../types/labels').GeographicLabelsConfig;
 }
 
 function renderDischargeChartDataUrl(discharge: GlofasDischargeData): string | null {
@@ -168,6 +169,7 @@ export async function exportHydrologyPdf({
   userVectorLayerVisibility,
   activeBasemap,
   viewport,
+  labelsConfig,
 }: ExportHydrologyPdfParams): Promise<{ wmsCorsNotice: string | null }> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -242,8 +244,9 @@ export async function exportHydrologyPdf({
       userVectorLayerVisibility,
       width: 2100,
       height: 1400,
+      labelsConfig,
     });
-    wmsCorsNotice = mapImg.wmsCorsNotice;
+    wmsCorsNotice = [mapImg.wmsCorsNotice, mapImg.labelsWarning].filter(Boolean).join(' ') || null;
     const mapH = Math.min(92, contentWidth / mapImg.aspectRatio);
     doc.addImage(mapImg.dataUrl, 'PNG', margin, y, contentWidth, mapH);
     doc.setDrawColor(203, 213, 225);

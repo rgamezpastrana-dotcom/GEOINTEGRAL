@@ -7,14 +7,18 @@ interface ErrorBoundaryProps {
 
 interface ErrorBoundaryState {
   hasError: boolean;
+  errorMessage: string | null;
 }
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   public declare props: Readonly<ErrorBoundaryProps>;
-  public state: ErrorBoundaryState = { hasError: false };
+  public state: ErrorBoundaryState = { hasError: false, errorMessage: null };
 
-  static getDerivedStateFromError(): ErrorBoundaryState {
-    return { hasError: true };
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error?.message || 'Error inesperado de renderizado.',
+    };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
@@ -35,6 +39,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <p className="text-xs text-slate-600">
               Recarga la página para restablecer el análisis territorial.
             </p>
+            {this.state.errorMessage && (
+              <p className="text-[11px] font-mono text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5 break-words">
+                {this.state.errorMessage}
+              </p>
+            )}
             <button
               type="button"
               onClick={() => window.location.reload()}
