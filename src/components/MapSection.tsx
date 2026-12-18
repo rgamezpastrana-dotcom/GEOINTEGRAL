@@ -34,6 +34,7 @@ import {
   LeafletMap,
   type LeafletHydrologyOverlayProps,
   type LeafletReliefOverlayProps,
+  type LeafletWorldClimOverlayProps,
 } from './LeafletMap';
 import { Terrain3DMap } from './terrain/Terrain3DMap';
 import { LabelsSettingsPopover } from './LabelsSettingsPopover';
@@ -78,6 +79,7 @@ interface MapSectionProps {
   onViewportChange?: (view: MapViewportSnapshot) => void;
   reliefProps?: MapSectionReliefProps;
   hydrologyProps?: LeafletHydrologyOverlayProps;
+  worldclimProps?: LeafletWorldClimOverlayProps;
 }
 
 interface ExportCompatibilityErrorState {
@@ -104,6 +106,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
   onViewportChange,
   reliefProps,
   hydrologyProps,
+  worldclimProps,
 }) => {
   const [isCrosshairActive, setIsCrosshairActive] = useState(true);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
@@ -302,7 +305,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
   const activeBasemap = getBasemapDefinition(mapType);
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col mb-4">
+    <div className="geo-map-section bg-white flex flex-col min-h-0 flex-1">
       {/* Barra de control superior del mapa */}
       <div className="relative z-[1050] bg-slate-50 border-b border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center space-x-2">
@@ -311,35 +314,22 @@ export const MapSection: React.FC<MapSectionProps> = ({
             Cartografía Abierta
           </span>
           <span className="text-slate-400">|</span>
-          <span className="text-slate-500 hidden xl:inline">
+          <span className="text-slate-500 hidden 2xl:inline">
             Haz clic o arrastra el marcador para fijar coordenadas y analizar el territorio
           </span>
         </div>
 
         <div className="flex items-center flex-wrap gap-2">
-          {/* Selector completo de 9 mapas base abiertos sin claves API */}
-          <div
-            className="flex flex-wrap rounded-lg bg-slate-200/80 p-0.5 font-medium text-[11px] gap-0.5"
-            role="group"
-            aria-label="Selector de mapas base"
-          >
-            {OPEN_BASEMAPS.map((basemap) => (
-              <button
-                key={basemap.id}
-                type="button"
-                onClick={() => handleSelectBasemap(basemap.id)}
-                title={basemap.description}
-                aria-pressed={mapType === basemap.id}
-                className={`px-2 py-1 rounded-md transition whitespace-nowrap ${
-                  mapType === basemap.id
-                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {basemap.label}
-              </button>
-            ))}
-          </div>
+          {/* Selector compacto: mantiene todos los mapas de fondo y libera espacio central. */}
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-700 font-semibold min-w-0">
+            <Layers className="w-3.5 h-3.5 shrink-0" />
+            <span>Base</span>
+            <select aria-label="Selector de mapas base" value={mapType}
+              onChange={e => handleSelectBasemap(e.target.value as OpenBasemapId)}
+              className="max-w-[180px] bg-white border border-slate-300 rounded-md px-2 py-1 text-[11px] font-medium text-slate-800">
+              {OPEN_BASEMAPS.map(basemap => <option key={basemap.id} value={basemap.id}>{basemap.label}</option>)}
+            </select>
+          </label>
 
           {/* Selector de vista 2D (Leaflet) / 3D (MapLibre Terreno) y acceso directo a Visor 3D completo */}
           {reliefProps && (
@@ -844,7 +834,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
       {/* Contenedor del Mapa (proporción 16:9, 2D Leaflet o 3D MapLibre GL JS sincronizados) */}
       <div
         id={MAIN_MAP_CONTAINER_ID}
-        className="relative w-full aspect-video bg-slate-100 scroll-mt-4"
+        className="geo-map-frame relative w-full bg-slate-100"
       >
         {is3DActive && reliefProps ? (
           <Terrain3DMap
@@ -903,6 +893,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
             onBasemapFallback={handleBasemapFallback}
             reliefProps={reliefProps}
             hydrologyProps={hydrologyProps}
+            worldclimProps={worldclimProps}
             labelsConfig={activeLabelsConfig}
             onLabelsError={handleLabelsLoadError}
           />

@@ -1,3 +1,4 @@
+import { ModuleControls } from '../ModuleControls';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -426,7 +427,8 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
       )}
 
       {/* Cabecera compacta del módulo + sub-navegación */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+      <ModuleControls>
+<div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -499,14 +501,16 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
           })}
         </nav>
       </div>
+</ModuleControls>
 
       {/* ===================================================================== */}
       {/* SUB-PESTAÑA 1: FUENTES DE ELEVACIÓN Y CARTOGRAFÍA TEMÁTICA (12 CAPAS) */}
       {/* ===================================================================== */}
       {subTab === 'layers' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          {/* Columna izquierda: Fuentes MDE y metadatos */}
-          <div className="xl:col-span-5 space-y-4">
+        <div className="space-y-4">
+          <ModuleControls>
+          {/* Fuentes MDE y metadatos */}
+          <div className="space-y-4">
             <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
@@ -808,7 +812,7 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
           </div>
 
           {/* Columna derecha: Selector de 12 capas temáticas + simbología */}
-          <div className="xl:col-span-7 space-y-4">
+          <div className="space-y-4">
             <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
@@ -1282,6 +1286,9 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
               )}
             </div>
 
+          </div>
+          </ModuleControls>
+          <div className="space-y-4">
             {/* 3. Descarga de lámina cartográfica PNG 300 / 600 DPI de la capa temática de interés */}
             <div
               ref={pngExportSectionRef}
@@ -1523,7 +1530,8 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
       {/* ===================================================================== */}
       {subTab === 'point' && (
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+          <ModuleControls>
+          <div className="bg-white rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
                 <MapPin className="w-3.5 h-3.5 text-emerald-600" />
@@ -1564,6 +1572,7 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
             </div>
           </div>
 
+          </ModuleControls>
           {!pointResult || pointResult.status === 'loading' ? (
             <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-500">
               <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
@@ -1790,6 +1799,7 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
       {/* ===================================================================== */}
       {subTab === 'surface' && (
         <div className="space-y-4">
+          <ModuleControls>
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1963,6 +1973,8 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
             )}
           </div>
 
+          </ModuleControls>
+          {!surfaceResult && <p className="geo-empty-result">Delimita un área de estudio en los controles para consultar sus resultados.</p>}
           {/* Resultados y gráficas del Análisis de Superficies */}
           {surfaceResult && surfaceResult.status === 'success' && (
             <>
@@ -2199,6 +2211,7 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
       {/* ===================================================================== */}
       {subTab === 'profile' && (
         <div className="space-y-4">
+          <ModuleControls>
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -2358,6 +2371,8 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
             )}
           </div>
 
+          </ModuleControls>
+          {!profileResult && <p className="geo-empty-result">Traza un perfil en el mapa para consultar las gráficas y estadísticas.</p>}
           {profileResult && profileResult.status === 'success' && (
             <>
               {/* KPIs + barra de exportación */}

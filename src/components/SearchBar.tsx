@@ -81,8 +81,8 @@ export const SearchBar: React.FC<SearchBarProps> = ({
   };
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3.5 sm:p-4 mb-4">
-      <div className="flex flex-col sm:flex-row items-stretch gap-2.5">
+    <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3 mb-0">
+      <div className="flex flex-col items-stretch gap-2.5">
         {/* Formulario de búsqueda */}
         <form onSubmit={handleSubmit} className="flex-1 relative flex items-center">
           <div className="absolute left-3 text-slate-400 pointer-events-none">

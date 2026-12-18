@@ -1,3 +1,4 @@
+import { ModuleControls } from './ModuleControls';
 import React, { useMemo, useState } from 'react';
 import {
   CloudSun,
@@ -201,7 +202,8 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({
           </div>
 
           {/* Selector de Vistas / 7 Pestañas del Módulo Climatológico y Bioclimático */}
-          <div className="flex rounded-lg bg-slate-100 p-1 text-xs font-medium gap-1 flex-wrap">
+          <ModuleControls>
+<div className="flex rounded-lg bg-slate-100 p-1 text-xs font-medium gap-1 flex-wrap">
             <button
               id="tab-classification-btn"
               type="button"
@@ -293,7 +295,8 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({
               <Calendar className="w-3.5 h-3.5 text-slate-500" />
               <span>Normales climatológicas</span>
             </button>
-          </div>
+          </div></ModuleControls>
+
         </div>
 
         {/* CONTENIDO DE PESTAÑA 1: CLASIFICACIÓN CLIMÁTICA (KÖPPEN-GEIGER INTERNACIONAL + ENRIQUETA GARCÍA) */}

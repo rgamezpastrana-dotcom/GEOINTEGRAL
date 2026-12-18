@@ -113,9 +113,9 @@ export const ModuleNavBar: React.FC<ModuleNavBarProps> = ({
   return (
     <nav
       aria-label="Módulos temáticos de análisis"
-      className="bg-white rounded-xl border border-slate-200 shadow-sm p-2 mb-4"
+      className="bg-white rounded-lg border border-slate-200 p-2"
     >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div className="flex flex-col gap-2">
         <div className="flex items-center gap-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 shrink-0">
           <LayoutGrid className="w-3.5 h-3.5 text-slate-400" />
           <span>Módulos de Análisis</span>
@@ -124,8 +124,9 @@ export const ModuleNavBar: React.FC<ModuleNavBarProps> = ({
 
         <div
           role="tablist"
+          aria-orientation="vertical"
           aria-label="Selector de módulos"
-          className="flex flex-wrap items-center gap-1.5 flex-1 sm:justify-end"
+          className="flex flex-col gap-1.5"
         >
           {APP_MODULES.map((mod) => {
             const isActive = activeModule === mod.id;
@@ -138,7 +139,7 @@ export const ModuleNavBar: React.FC<ModuleNavBarProps> = ({
                 aria-selected={isActive}
                 onClick={() => onSelectModule(mod.id)}
                 title={mod.description}
-                className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold transition border ${
+                className={`flex flex-wrap items-center gap-2 w-full text-left px-2.5 py-2 rounded-md text-xs font-semibold transition border ${
                   isActive
                     ? mod.id === 'climate'
                       ? 'bg-amber-50/70 text-slate-900 border-amber-300 shadow-xs'
@@ -153,7 +154,7 @@ export const ModuleNavBar: React.FC<ModuleNavBarProps> = ({
                 }`}
               >
                 {renderIcon(mod.id, isActive)}
-                <span className="whitespace-nowrap">{mod.label}</span>
+                <span className="flex-1 min-w-[100px]">{mod.label}</span>
                 {renderBadge(mod.id)}
               </button>
             );

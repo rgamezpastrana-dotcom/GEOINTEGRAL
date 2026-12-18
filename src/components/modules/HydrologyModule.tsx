@@ -1,3 +1,4 @@
+import { ModuleControls } from '../ModuleControls';
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Droplets,
@@ -454,7 +455,8 @@ export const HydrologyModule: React.FC<HydrologyModuleProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Selector de año de referencia CONAGUA */}
-            <div
+            <ModuleControls>
+<div
               className="inline-flex items-center rounded-lg bg-slate-100 border border-slate-200 p-0.5 text-[11px]"
               role="group"
               aria-label="Año de referencia de disponibilidad CONAGUA"
@@ -479,6 +481,7 @@ export const HydrologyModule: React.FC<HydrologyModuleProps> = ({
                 </button>
               ))}
             </div>
+</ModuleControls>
 
             {basinMatch && activeAvail && (
               <span
@@ -821,7 +824,8 @@ export const HydrologyModule: React.FC<HydrologyModuleProps> = ({
       </div>
 
       {/* SECCIÓN 2: Control de Capas Hidrológicas y Archivos Vectoriales del Usuario sobre el Mapa 2D */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5">
+      <ModuleControls>
+<div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-100">
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -1074,6 +1078,7 @@ export const HydrologyModule: React.FC<HydrologyModuleProps> = ({
         </div>
       </div>
 
+</ModuleControls>
       {/* SECCIÓN 3: Caudal Fluvial Modelado — Copernicus EMS GloFAS v4 */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-100">

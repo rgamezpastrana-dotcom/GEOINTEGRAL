@@ -23,13 +23,14 @@ const WorldClimModule = lazy(() =>
   import('./components/modules/WorldClimModule').then((m) => ({ default: m.WorldClimModule }))
 );
 import { DEFAULT_BASEMAP_ID, getBasemapDefinition } from './config/basemaps';
-import { AppModuleId } from './config/modules';
+import { APP_MODULES, AppModuleId } from './config/modules';
+import { ModuleControlsContext } from './components/ModuleControls';
 import type { MapViewportSnapshot } from './utils/exportMapPng';
 import { getFullDMS, toUTM } from './utils/geo';
 import { getClimateData, getElevation, getNearbyLocalities } from './utils/climateAndElevation';
 import { calculateTerrestrialRoute } from './utils/routing';
 import { VisitCounterBadge } from './components/VisitCounterBadge';
-import { AlertTriangle, Loader2 } from 'lucide-react';
+import { AlertTriangle, Loader2, PanelLeftClose, PanelRightClose, Maximize2, Minimize2 } from 'lucide-react';
 import {
   GeographicLabelsConfig,
   clampLabelsConfig,
@@ -185,6 +186,17 @@ export default function App() {
   );
   const [labelsNotice, setLabelsNotice] = useState<string | null>(null);
   const [activeModule, setActiveModule] = useState<AppModuleId>('territorial');
+  const [controlsOpen, setControlsOpen] = useState(true);
+  const [resultsOpen, setResultsOpen] = useState(true);
+  const [resultsExpanded, setResultsExpanded] = useState(false);
+  const [controlsHost, setControlsHost] = useState<HTMLDivElement | null>(null);
+  const resultsScrollRef = useRef<HTMLDivElement>(null);
+  const controlsScrollRef = useRef<HTMLDivElement>(null);
+  const activeModuleDefinition = APP_MODULES.find(module => module.id === activeModule)!;
+  useEffect(() => {
+    if (resultsScrollRef.current) resultsScrollRef.current.scrollTop = 0;
+    if (controlsScrollRef.current) controlsScrollRef.current.scrollTop = 0;
+  }, [activeModule]);
   const [pdfExportError, setPdfExportError] = useState<{
     message: string;
     alternatives: OpenBasemapId[];
@@ -496,7 +508,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col font-sans">
+    <div className="geo-workspace bg-slate-100 text-slate-900 flex flex-col font-sans">
       <Header
         report={report}
         isLoading={isLoading}
@@ -507,9 +519,13 @@ export default function App() {
         labelsConfig={labelsConfig}
         onLabelsWarning={setLabelsNotice}
         onPdfExportError={setPdfExportError}
+        controlsOpen={controlsOpen}
+        resultsOpen={resultsOpen}
+        onToggleControls={() => setControlsOpen(v => !v)}
+        onToggleResults={() => setResultsOpen(v => !v)}
       />
 
-      <main className="max-w-7xl w-full mx-auto p-4 sm:p-6 flex-1">
+      <main className="geo-main flex-1 min-h-0 flex flex-col">
         {/* Aviso de compatibilidad en exportación PDF con alternativas compatibles */}
         {pdfExportError && (
           <div className="mb-4 p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -568,6 +584,33 @@ export default function App() {
           </div>
         )}
 
+        <div className="geo-layout">
+          <aside id="geo-controls-panel" className="geo-sidebar geo-controls" hidden={!controlsOpen} aria-label="Controles y módulos">
+            <div className="geo-panel-heading">
+              <h2>Controles y módulos</h2>
+              <button type="button" className="geo-icon-button" onClick={() => setControlsOpen(false)} title="Ocultar controles" aria-label="Ocultar controles">
+                <PanelLeftClose size={17} />
+              </button>
+            </div>
+            <div className="geo-panel-scroll" ref={controlsScrollRef}>
+        {/* Barra de navegación modular extensible (Territorial, Climatología, Relieve, Hidrología y WorldClim 2.1) */}
+        <ModuleNavBar
+          activeModule={activeModule}
+          onSelectModule={setActiveModule}
+          report={report}
+          isLoading={isLoading}
+          hydrologyBadge={
+            hydrology.state.basinMatch
+              ? hydrology.state.basinMatch.region.code
+              : null
+          }
+          worldclimBadge={
+            worldclim.pointResult?.status === 'ok'
+              ? `BIO1 ${formatWorldClimValue('BIO1', worldclim.pointResult.readings.BIO1.value)}°C`
+              : null
+          }
+        />
+
         {/* Barra de Búsqueda y Ubicación Actual */}
         <SearchBar
           onSelectLocation={handleSelectLocation}
@@ -577,6 +620,11 @@ export default function App() {
           onError={(msg) => setErrorMessage(msg)}
         />
 
+
+              <div ref={setControlsHost} className="space-y-3" />
+            </div>
+          </aside>
+          <section className="geo-map-column" aria-label="Mapa interactivo">
         {/* Mapa Interactivo con Cartografía Abierta y Capas de Relieve 2D/3D */}
         <MapSection
           center={coordinates}
@@ -652,24 +700,24 @@ export default function App() {
           }}
         />
 
-        {/* Barra de navegación modular extensible (Territorial, Climatología, Relieve, Hidrología y WorldClim 2.1) */}
-        <ModuleNavBar
-          activeModule={activeModule}
-          onSelectModule={setActiveModule}
-          report={report}
-          isLoading={isLoading}
-          hydrologyBadge={
-            hydrology.state.basinMatch
-              ? hydrology.state.basinMatch.region.code
-              : null
-          }
-          worldclimBadge={
-            worldclim.pointResult?.status === 'ok'
-              ? `BIO1 ${formatWorldClimValue('BIO1', worldclim.pointResult.readings.BIO1.value)}°C`
-              : null
-          }
-        />
-
+          </section>
+          <aside id="geo-results-panel" className={`geo-sidebar geo-results ${resultsExpanded ? 'geo-results-expanded' : ''}`} hidden={!resultsOpen} aria-label="Panel de resultados">
+            <div className="geo-panel-heading">
+              <div className="min-w-0">
+                <h2>Panel de resultados</h2>
+                <p className="text-[11px] font-normal text-slate-500 break-words">{activeModuleDefinition.label}</p>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button type="button" className="geo-icon-button" onClick={() => setResultsExpanded(v => !v)} title={resultsExpanded ? 'Reducir panel' : 'Ampliar panel'} aria-label={resultsExpanded ? 'Reducir panel de resultados' : 'Ampliar panel de resultados'} aria-pressed={resultsExpanded}>
+                  {resultsExpanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                </button>
+                <button type="button" className="geo-icon-button" onClick={() => setResultsOpen(false)} title="Ocultar resultados" aria-label="Ocultar resultados">
+                  <PanelRightClose size={17} />
+                </button>
+              </div>
+            </div>
+            <div className="geo-panel-scroll" ref={resultsScrollRef}>
+              <ModuleControlsContext.Provider value={controlsHost}>
         {/* Estado de Carga Global */}
         {isLoading &&
           activeModule !== 'relief' &&
@@ -855,10 +903,14 @@ export default function App() {
           />
         )}
         </Suspense>
+              </ModuleControlsContext.Provider>
+            </div>
+          </aside>
+        </div>
       </main>
 
-      <footer className="bg-slate-900 border-t border-slate-800 text-slate-400 text-xs py-4 px-4 text-center mt-auto">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2.5">
+      <footer className="geo-footer bg-slate-900 border-t border-slate-800 text-slate-400 text-xs py-1.5 px-4 text-center">
+        <div className="w-full flex flex-col sm:flex-row items-center justify-between gap-1.5">
           <div className="flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2">
             <span className="font-semibold text-emerald-400">
               Créditos: R. Gámez-Pastrana — Universidad Veracruzana

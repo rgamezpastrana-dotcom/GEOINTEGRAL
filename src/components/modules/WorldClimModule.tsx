@@ -1,3 +1,4 @@
+import { ModuleControls } from '../ModuleControls';
 import React, { useState, useRef } from 'react';
 import {
   AlertTriangle,
@@ -681,7 +682,8 @@ export const WorldClimModule: React.FC<WorldClimModuleProps> = ({
       {/* ===================================================================== */}
       {/* 1. VISUALIZACIÓN CARTOGRÁFICA DE LAS 19 VARIABLES                     */}
       {/* ===================================================================== */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
+      <ModuleControls>
+<div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -918,6 +920,7 @@ export const WorldClimModule: React.FC<WorldClimModuleProps> = ({
         )}
       </div>
 
+</ModuleControls>
       {/* ===================================================================== */}
       {/* 2. CONSULTA POR PUNTO — TABLAS ORGANIZADAS EN DOS GRUPOS              */}
       {/* ===================================================================== */}
@@ -1059,7 +1062,10 @@ export const WorldClimModule: React.FC<WorldClimModuleProps> = ({
           )}
         </div>
 
-        {/* Botones de selección de polígono zonal */}
+        <ModuleControls>
+        <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-3">
+          <h3 className="text-xs font-bold text-slate-900">Seleccionar área de análisis</h3>
+{/* Botones de selección de polígono zonal */}
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -1169,6 +1175,9 @@ export const WorldClimModule: React.FC<WorldClimModuleProps> = ({
           </div>
         )}
 
+                </div>
+        </ModuleControls>
+        {!zonalResult && !isComputingZonal && <p className="geo-empty-result">Selecciona o dibuja un polígono para consultar las estadísticas zonales.</p>}
         {/* Resultados zonales */}
         {zonalResult && !isComputingZonal && (
           <div className="space-y-3">
@@ -1345,7 +1354,10 @@ export const WorldClimModule: React.FC<WorldClimModuleProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <ModuleControls>
+        <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-3">
+          <h3 className="text-xs font-bold text-slate-900">Extracción masiva de puntos</h3>
+<div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={() => batchFileRef.current?.click()}
@@ -1466,6 +1478,9 @@ export const WorldClimModule: React.FC<WorldClimModuleProps> = ({
           </div>
         )}
 
+                </div>
+        </ModuleControls>
+        {!batchResult && !isProcessingBatch && <p className="geo-empty-result">Carga un archivo de coordenadas desde los controles para extraer las variables.</p>}
         {batchResult && !isProcessingBatch && (
           <div className="space-y-3">
             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
@@ -1604,13 +1619,7 @@ export const WorldClimModule: React.FC<WorldClimModuleProps> = ({
             <Database className="w-4 h-4 text-slate-600" />
             <span>5. Procedencia Científica, Metadatos y Arquitectura GitHub Pages</span>
           </h3>
-          <button
-            type="button"
-            onClick={() => setShowAdvancedSource((p) => !p)}
-            className="text-xs font-semibold text-indigo-700 hover:text-indigo-900"
-          >
-            {showAdvancedSource ? 'Ocultar fuente personalizada' : 'Cargar otro GeoTIFF / URL CORS'}
-          </button>
+          
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-700">
@@ -1684,6 +1693,16 @@ export const WorldClimModule: React.FC<WorldClimModuleProps> = ({
           </div>
         </div>
 
+        <ModuleControls>
+        <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-3">
+        <h3 className="text-xs font-bold text-slate-900">Fuente de datos WorldClim</h3>
+        <button
+            type="button"
+            onClick={() => setShowAdvancedSource((p) => !p)}
+            className="text-xs font-semibold text-indigo-700 hover:text-indigo-900"
+          >
+            {showAdvancedSource ? 'Ocultar fuente personalizada' : 'Cargar otro GeoTIFF / URL CORS'}
+          </button>
         {showAdvancedSource && (
           <div className="bg-indigo-50/50 border border-indigo-200 rounded-lg p-3.5 space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1754,6 +1773,8 @@ export const WorldClimModule: React.FC<WorldClimModuleProps> = ({
             )}
           </div>
         )}
+        </div>
+        </ModuleControls>
       </div>
     </section>
   );
