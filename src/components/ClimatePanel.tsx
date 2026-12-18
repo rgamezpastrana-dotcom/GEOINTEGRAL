@@ -813,8 +813,8 @@ export const ClimatePanel: React.FC<ClimatePanelProps> = ({
             <div className="p-3 bg-slate-100 rounded-xl border border-slate-200 text-xs flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center space-x-2">
                 <Award className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span className="font-semibold text-slate-800">
-                  Créditos del Proyecto: R. Gámez-Pastrana — Universidad Veracruzana
+                <span className="font-medium not-italic text-slate-700">
+                  Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)
                 </span>
               </div>
               <span className="text-[11px] text-slate-500">

@@ -1503,10 +1503,10 @@ export async function renderCartographicMapCanvas(
     );
 
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#047857';
-    ctx.font = '700 22px system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = '#334155';
+    ctx.font = '500 18px system-ui, -apple-system, sans-serif';
     ctx.fillText(
-      'R. Gámez-Pastrana — Universidad Veracruzana',
+      'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)',
       MAP_X + MAP_W + framePad,
       footerTopY + 18
     );

@@ -334,12 +334,27 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       }
     });
 
+    const handleWindowResize = () => {
+      if (mapRef.current === map) {
+        map.invalidateSize({ pan: false, animate: false });
+        try {
+          vectorLayerRef.current?.getMaplibreMap()?.resize();
+        } catch {
+          // ignorar si no hay capa base vectorial activa
+        }
+        try {
+          topLabelsLayerRef.current?.getMaplibreMap()?.resize();
+        } catch {
+          // ignorar si no hay capa de etiquetas activa
+        }
+      }
+    };
+    window.addEventListener('resize', handleWindowResize);
+
     const resizeObserver =
       typeof ResizeObserver !== 'undefined' && containerRef.current
         ? new ResizeObserver(() => {
-            if (mapRef.current === map) {
-              map.invalidateSize({ pan: false, animate: false });
-            }
+            handleWindowResize();
           })
         : null;
     if (resizeObserver && containerRef.current) {
@@ -348,6 +363,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 
     return () => {
       cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', handleWindowResize);
       resizeObserver?.disconnect();
       basemapSwitchTokenRef.current += 1;
       topLabelsLoadTokenRef.current += 1;

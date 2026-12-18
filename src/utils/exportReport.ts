@@ -37,7 +37,7 @@ export function exportToCSV(report: LocationReport) {
 
   const rows: string[][] = [
     ['INFORME DE ANÁLISIS GEOGRÁFICO, TERRITORIAL Y CLIMATOLÓGICO'],
-    ['Créditos / Autoría', 'R. Gámez-Pastrana - Universidad Veracruzana'],
+    ['Créditos / Autoría', 'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)'],
     ['Generado el', report.timestamp],
     [''],
     ['1. UBICACIÓN Y TOPONIMIA'],
@@ -226,14 +226,14 @@ export async function exportToPDF(
   doc.setFont('helvetica', 'bold');
   doc.text('INFORME TÉCNICO DE ANÁLISIS GEOGRÁFICO Y TERRITORIAL', margin, 9.5);
 
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(52, 211, 153); // emerald-400
-  doc.text('Créditos: R. Gámez-Pastrana — Universidad Veracruzana', margin, 15);
-
+  doc.setFontSize(7.8);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(203, 213, 225);
-  doc.text(`Generado: ${report.timestamp} | WGS84 | Sistema Köppen Modificado por Enriqueta García`, margin, 20);
+  doc.text('Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)', margin, 15);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(148, 163, 184);
+  doc.text(`Emitido: ${report.timestamp} | WGS84 | Sistema Köppen Modificado por Enriqueta García`, margin, 20);
 
   y = 33;
 
@@ -244,11 +244,7 @@ export async function exportToPDF(
     doc.setTextColor(15, 23, 42);
     doc.setFontSize(10.5);
     doc.setFont('helvetica', 'bold');
-    doc.text(
-      `${sectionNum}. Mapa de Ubicación Cartográfica (Base: ${renderedMap.basemapLabel})`,
-      margin,
-      y
-    );
+    doc.text('Mapa de ubicación cartográfica', margin, y);
     sectionNum += 1;
     y += 3.5;
 
@@ -503,14 +499,15 @@ export async function exportToPDF(
   const totalPages = doc.getNumberOfPages();
   for (let i = 1; i <= totalPages; i++) {
     doc.setPage(i);
-    doc.setFontSize(7.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      `Página ${i} de ${totalPages} — R. Gámez-Pastrana • Universidad Veracruzana — Análisis Territorial y Climatológico`,
-      pageWidth / 2,
-      pageHeight - 8,
-      { align: 'center' }
+      'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)',
+      margin,
+      pageHeight - 8
     );
+    doc.text(`Página ${i} de ${totalPages}`, pageWidth - margin, pageHeight - 8, { align: 'right' });
   }
 
   const safeName = (report.localityName || 'reporte_coordenadas')

@@ -675,9 +675,10 @@ export async function exportClimateModuleToPdf300Dpi(
     doc.setFont('helvetica', 'bold');
     doc.text('INFORME TÉCNICO DE ANÁLISIS CLIMATOLÓGICO Y BIOCLIMÁTICO (300 DPI)', margin, 9);
 
-    doc.setFontSize(7.8);
-    doc.setTextColor(52, 211, 153); // emerald-400
-    doc.text('Créditos: R. Gámez-Pastrana — Universidad Veracruzana', margin, 14.5);
+    doc.setFontSize(7.6);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(203, 213, 225);
+    doc.text('Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)', margin, 14.5);
 
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(203, 213, 225);
@@ -750,9 +751,7 @@ export async function exportClimateModuleToPdf300Dpi(
 
   // 1. Mapa Cartográfico a 300 DPI efectivos
   if (renderedMap) {
-    drawSectionTitle(
-      `1. MAPA CARTOGRÁFICO DE UBICACIÓN (${renderedMap.basemapLabel.toUpperCase()} · 300 DPI)`
-    );
+    drawSectionTitle('Mapa de ubicación cartográfica');
     const mapW = contentWidth;
     const mapH = Math.min(106, mapW / renderedMap.aspectRatio);
     ensureSpace(mapH + 14);
@@ -1687,7 +1686,7 @@ export async function exportClimateModuleToPdf300Dpi(
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(100, 116, 139);
     doc.text(
-      'GEOINTEGRAL — Análisis Climatológico y Bioclimático (300 DPI) · R. Gámez-Pastrana — Universidad Veracruzana · Open-Meteo / NASA POWER / UNAM',
+      'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)',
       margin,
       pageHeight - 6.8
     );

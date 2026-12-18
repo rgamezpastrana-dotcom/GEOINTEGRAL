@@ -70,7 +70,7 @@ export function buildWorldClimPointCsv(
 ): string {
   const utm = toUTM(result.coordinates.lat, result.coordinates.lng);
   const lines: string[] = [
-    `# GEOINTEGRAL - Caracterizacion bioclimatica WorldClim 2.1 (1970-2000)`,
+    `# GeoATLAS - Caracterizacion bioclimatica WorldClim 2.1 (1970-2000)`,
     `# Localidad,${escapeCsv(localityName)}`,
     `# Coordenadas_WGS84,"${result.coordinates.lat.toFixed(6)}, ${result.coordinates.lng.toFixed(6)}"`,
     `# UTM,"Zona ${utm.zone}${utm.hemisphere} E=${utm.easting} N=${utm.northing}"`,
@@ -198,7 +198,7 @@ export function exportWorldClimPointsGeoJson(
 
 export function exportWorldClimZonalCsv(zonal: WorldClimZonalStatsResult): void {
   const lines: string[] = [
-    `# GEOINTEGRAL - Estadisticas Zonales WorldClim 2.1 (1970-2000, 30 arcsec)`,
+    `# GeoATLAS - Estadisticas Zonales WorldClim 2.1 (1970-2000, 30 arcsec)`,
     `# Poligono,${escapeCsv(zonal.polygon.name)}`,
     `# Origen_Poligono,${escapeCsv(zonal.polygon.sourceDetail)}`,
     `# Pixeles_Totales_Poligono,${zonal.totalPixelsInPolygon}`,
@@ -694,14 +694,14 @@ export async function renderWorldClimThematicMapCanvas(
   ctx.fillStyle = '#0f172a';
   ctx.font = 'bold 20px sans-serif';
   ctx.fillText(
-    `Fuente: WorldClim 2.1 (Fick & Hijmans, 2017) · MEX_wc2.1_30s_bio.tif · Resolución nativa: 30" (0.00833333°, ~1 km) · CRS: EPSG:4326`,
+    `Fuente: WorldClim 2.1 (Fick & Hijmans, 2017) · MEX_wc2.1_30s_bio.tif · 30" (~1 km) · EPSG:4326 · ${basemapDef.attributionText}`,
     margin.left,
     footerY
   );
   ctx.fillStyle = '#475569';
   ctx.font = '18px sans-serif';
   ctx.fillText(
-    `Mapa base: ${basemapLabel} · Generado por GEOINTEGRAL · ${new Date().toLocaleDateString('es-MX', { dateStyle: 'long' })}`,
+    `Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana) · ${new Date().toLocaleDateString('es-MX', { dateStyle: 'long' })}`,
     margin.left,
     footerY + 34
   );
@@ -782,7 +782,7 @@ export async function exportWorldClimPointPdf(params: {
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
-  doc.text('GEOINTEGRAL — Ficha Bioclimática WorldClim 2.1', 14, 12);
+  doc.text('GeoATLAS — Ficha Bioclimática WorldClim 2.1', 14, 12);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(148, 163, 184);
@@ -900,7 +900,7 @@ export async function exportWorldClimPointPdf(params: {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10);
       doc.setTextColor(15, 23, 42);
-      doc.text('3. Mapa Temático Bioclimático (WorldClim 2.1)', 14, curY);
+      doc.text('Mapa de ubicación cartográfica', 14, curY);
       doc.addImage(rendered.dataUrl, 'PNG', 14, curY + 3, 182, 116);
       curY += 125;
     } catch {
@@ -966,5 +966,20 @@ export async function exportWorldClimPointPdf(params: {
     noteY += wrapped.length * 4 + 2;
   }
 
-  doc.save(`GEOINTEGRAL_Ficha_WorldClim21_${slugify(localityName)}.pdf`);
+  const pageH = doc.internal.pageSize.getHeight();
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)',
+      14,
+      pageH - 8
+    );
+    doc.text(`Página ${p} de ${totalPages}`, pageW - 14, pageH - 8, { align: 'right' });
+  }
+
+  doc.save(`GeoATLAS_Ficha_WorldClim21_${slugify(localityName)}.pdf`);
 }

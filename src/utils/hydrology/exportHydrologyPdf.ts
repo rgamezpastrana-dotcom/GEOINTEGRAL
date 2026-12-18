@@ -208,27 +208,33 @@ export async function exportHydrologyPdf({
   doc.rect(0, 0, pageWidth, 28, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13.5);
-  doc.text('ANÁLISIS TERRITORIAL — REPORTE HIDROLÓGICO (300 DPI)', margin, 11.5);
+  doc.setFontSize(13);
+  doc.text('GeoATLAS — REPORTE HIDROLÓGICO (300 DPI)', margin, 11.5);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.8);
+  doc.setFontSize(8.5);
   doc.text(
     `Sitio: ${localityName}  |  WGS84: ${coordinates.lat.toFixed(5)}°, ${coordinates.lng.toFixed(5)}°  |  ${new Date().toLocaleDateString('es-MX')}`,
     margin,
-    18.5
+    18.2
   );
-  doc.setFontSize(7.6);
+  doc.setFontSize(7.4);
   doc.setTextColor(186, 230, 253);
   doc.text(
     `CONAGUA DOF ${basinMatch?.selectedYear ?? 2023} • Capas vectoriales del usuario (${userLayerEntries.length}) • GloFAS v4`.slice(0, 125),
     margin,
-    24
+    23.8
   );
 
   let y = 33;
   let wmsCorsNotice: string | null = null;
 
   // 1. Mapa cartográfico hidrológico dedicado a 300 DPI
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text('Mapa de ubicación cartográfica', margin, y);
+  y += 3.5;
+
   try {
     const mapImg = await renderHydrologyMapCanvas({
       coordinates,
@@ -559,6 +565,20 @@ export async function exportHydrologyPdf({
     const split = doc.splitTextToSize(line, contentWidth);
     doc.text(split, margin, y);
     y += split.length * 3.4 + 1;
+  }
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)',
+      margin,
+      pageHeight - 8
+    );
+    doc.text(`Página ${p} de ${totalPages}`, pageWidth - margin, pageHeight - 8, { align: 'right' });
   }
 
   const safeName = localityName.toLowerCase().replace(/[^a-z0-9]+/g, '_');

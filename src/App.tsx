@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
 import { Header } from './components/Header';
+import { WelcomeScreen } from './components/WelcomeScreen';
 import { SearchBar } from './components/SearchBar';
 import { MapSection } from './components/MapSection';
 import { ModuleNavBar } from './components/ModuleNavBar';
@@ -185,6 +186,8 @@ export default function App() {
     createDefaultGeographicLabelsConfig(false)
   );
   const [labelsNotice, setLabelsNotice] = useState<string | null>(null);
+  const [showWelcome, setShowWelcome] = useState<boolean>(true);
+  const [hasEnteredWorkspace, setHasEnteredWorkspace] = useState<boolean>(false);
   const [activeModule, setActiveModule] = useState<AppModuleId>('territorial');
   const [controlsOpen, setControlsOpen] = useState(true);
   const [resultsOpen, setResultsOpen] = useState(true);
@@ -192,6 +195,25 @@ export default function App() {
   const [controlsHost, setControlsHost] = useState<HTMLDivElement | null>(null);
   const resultsScrollRef = useRef<HTMLDivElement>(null);
   const controlsScrollRef = useRef<HTMLDivElement>(null);
+
+  const handleEnterWorkspace = useCallback(() => {
+    setHasEnteredWorkspace(true);
+    setShowWelcome(false);
+    // Ajustar dimensiones del mapa 2D/3D tras ocultar la portada sin recargar la página
+    window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    window.setTimeout(() => {
+      window.dispatchEvent(new Event('resize'));
+    }, 180);
+    window.setTimeout(() => {
+      window.dispatchEvent(new Event('resize'));
+    }, 520);
+  }, []);
+
+  const handleOpenWelcome = useCallback(() => {
+    setShowWelcome(true);
+  }, []);
   const activeModuleDefinition = APP_MODULES.find(module => module.id === activeModule)!;
   useEffect(() => {
     if (resultsScrollRef.current) resultsScrollRef.current.scrollTop = 0;
@@ -508,22 +530,32 @@ export default function App() {
   };
 
   return (
-    <div className="geo-workspace bg-slate-100 text-slate-900 flex flex-col font-sans">
-      <Header
-        report={report}
-        isLoading={isLoading}
-        visitCount={visitCount}
-        activeBasemap={activeBasemap}
-        getMapViewport={getMapViewport}
-        selectedLocality={selectedLocality}
-        labelsConfig={labelsConfig}
-        onLabelsWarning={setLabelsNotice}
-        onPdfExportError={setPdfExportError}
-        controlsOpen={controlsOpen}
-        resultsOpen={resultsOpen}
-        onToggleControls={() => setControlsOpen(v => !v)}
-        onToggleResults={() => setResultsOpen(v => !v)}
+    <>
+      <WelcomeScreen
+        isOpen={showWelcome}
+        onEnter={handleEnterWorkspace}
+        hasEnteredBefore={hasEnteredWorkspace}
       />
+      <div
+        className="geo-workspace bg-slate-100 text-slate-900 flex flex-col font-sans"
+        aria-hidden={showWelcome}
+      >
+        <Header
+          report={report}
+          isLoading={isLoading}
+          visitCount={visitCount}
+          activeBasemap={activeBasemap}
+          getMapViewport={getMapViewport}
+          selectedLocality={selectedLocality}
+          labelsConfig={labelsConfig}
+          onLabelsWarning={setLabelsNotice}
+          onPdfExportError={setPdfExportError}
+          onOpenWelcome={handleOpenWelcome}
+          controlsOpen={controlsOpen}
+          resultsOpen={resultsOpen}
+          onToggleControls={() => setControlsOpen(v => !v)}
+          onToggleResults={() => setResultsOpen(v => !v)}
+        />
 
       <main className="geo-main flex-1 min-h-0 flex flex-col">
         {/* Aviso de compatibilidad en exportación PDF con alternativas compatibles */}
@@ -912,12 +944,12 @@ export default function App() {
       <footer className="geo-footer bg-slate-900 border-t border-slate-800 text-slate-400 text-xs py-1.5 px-4 text-center">
         <div className="w-full flex flex-col sm:flex-row items-center justify-between gap-1.5">
           <div className="flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2">
-            <span className="font-semibold text-emerald-400">
-              Créditos: R. Gámez-Pastrana — Universidad Veracruzana
+            <span className="font-normal not-italic text-emerald-400">
+              Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)
             </span>
             <span className="hidden sm:inline text-slate-600">•</span>
             <span className="text-slate-300">
-              Análisis Territorial (UTM WGS84 / Enriqueta García)
+              Plataforma de análisis territorial (UTM WGS84 / Enriqueta García)
             </span>
           </div>
           <div className="flex flex-col sm:flex-row items-center gap-2.5">
@@ -928,6 +960,7 @@ export default function App() {
           </div>
         </div>
       </footer>
-    </div>
+      </div>
+    </>
   );
 }

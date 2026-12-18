@@ -482,7 +482,7 @@ export function renderClimogramPngDataUrl(
     W,
     H,
     `Fuente: ${meta.sourceLabel || climate.sourceMetadata?.providerName || 'Reanálisis OMM 1991–2020'} (${climate.sourceMetadata?.modelId || 'N/D'})`,
-    'GEOINTEGRAL — Módulo Climatológico y Bioclimático'
+    'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)'
   );
 
   return injectPngDpi(canvas.toDataURL('image/png'), dpi);
@@ -1070,7 +1070,7 @@ export function renderWaterBalancePngDataUrl(
     W,
     H,
     `Déficit acumulado: ${wb.annualCumulativeDeficitMm?.toFixed(1)} mm · Excedente acumulado: ${wb.annualCumulativeSurplusMm?.toFixed(1)} mm · No constituye un balance hídrico completo del suelo.`,
-    'GEOINTEGRAL — Módulo Climatológico y Bioclimático'
+    'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)'
   );
 
   return injectPngDpi(canvas.toDataURL('image/png'), dpi);

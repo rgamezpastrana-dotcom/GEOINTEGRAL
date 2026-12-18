@@ -210,7 +210,7 @@ export const WaterBalancePanel: React.FC<WaterBalancePanelProps> = ({
               Balance hídrico climático no disponible (N/D) con {waterBalance.methodLabel}
             </strong>
             <p className="leading-relaxed">
-              {waterBalance.unavailableReason} Por rigor científico, GEOINTEGRAL no sustituye silenciosamente un método de evapotranspiración por otro; seleccione explícitamente otra alternativa arriba si desea calcular una estimación.
+              {waterBalance.unavailableReason} Por rigor científico, GeoATLAS no sustituye silenciosamente un método de evapotranspiración por otro; seleccione explícitamente otra alternativa arriba si desea calcular una estimación.
             </p>
           </div>
         </div>

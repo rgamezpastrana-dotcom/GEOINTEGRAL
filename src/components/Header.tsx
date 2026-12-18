@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, FileSpreadsheet, MapPin, Share2, Check, Loader2, PanelLeft, PanelRight } from 'lucide-react';
+import { Download, FileSpreadsheet, MapPin, Share2, Check, Loader2, PanelLeft, PanelRight, Home } from 'lucide-react';
 import { LocationReport, NearbyLocality, OpenBasemapId } from '../types';
 import { VisitCounterBadge } from './VisitCounterBadge';
 import type { MapViewportSnapshot } from '../utils/exportMapPng';
@@ -19,6 +19,7 @@ interface HeaderProps {
   labelsConfig?: GeographicLabelsConfig;
   onLabelsWarning?: (message: string) => void;
   onPdfExportError?: (info: { message: string; alternatives: OpenBasemapId[] } | null) => void;
+  onOpenWelcome?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -35,6 +36,7 @@ export const Header: React.FC<HeaderProps> = ({
   labelsConfig,
   onLabelsWarning,
   onPdfExportError,
+  onOpenWelcome,
 }) => {
   const [copied, setCopied] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
@@ -102,17 +104,20 @@ Clima: ${report.climate.annualMeanTemp}°C promedio, ${report.climate.annualPrec
           </div>
           <div>
             <div className="flex items-center space-x-2 flex-wrap gap-y-1">
-              <h1 className="text-lg font-bold tracking-tight text-white">
-                GEOINTEGRAL
+              <h1 className="text-lg font-bold tracking-tight text-white leading-tight">
+                GeoATLAS
               </h1>
               <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                 WGS84 & UTM
               </span>
-              <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-950 text-emerald-300 border border-emerald-500/30">
+              <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium not-italic bg-emerald-950 text-emerald-300 border border-emerald-500/30">
                 R. Gámez-Pastrana • Universidad Veracruzana
               </span>
             </div>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs font-medium text-emerald-300/90 leading-tight mt-0.5">
+              Plataforma de análisis territorial
+            </p>
+            <p className="text-[11px] text-slate-400 leading-tight mt-0.5">
               {report ? (
                 <span>
                   {report.localityName ? `${report.localityName}, ` : ''}
@@ -130,6 +135,18 @@ Clima: ${report.climate.annualMeanTemp}°C promedio, ${report.climate.annualPrec
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap items-center">
+          {onOpenWelcome && (
+            <button
+              id="header-home-btn"
+              type="button"
+              onClick={onOpenWelcome}
+              className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-300 bg-slate-800/80 hover:bg-slate-700 hover:text-white border border-slate-700/80 transition whitespace-nowrap shrink-0"
+              title="Regresar a la portada sin perder el análisis actual"
+            >
+              <Home className="w-3.5 h-3.5 text-slate-400" />
+              <span>Inicio</span>
+            </button>
+          )}
           <button type="button" aria-pressed={controlsOpen} aria-controls="geo-controls-panel"
             className={`geo-header-toggle ${controlsOpen ? 'is-active' : ''}`} onClick={onToggleControls}>
             <PanelLeft size={16} /><span>Controles</span>

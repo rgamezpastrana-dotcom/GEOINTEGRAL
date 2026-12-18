@@ -1678,7 +1678,7 @@ export const WorldClimModule: React.FC<WorldClimModuleProps> = ({
               <span className="font-mono">geodata.ucdavis.edu</span> admite solicitudes HTTP Range
               (206), pero <strong>no expone cabeceras CORS</strong> (
               <span className="font-mono">Access-Control-Allow-Origin</span>) para acceso directo
-              desde navegadores en GitHub Pages. Por ello, GEOINTEGRAL utiliza bloques GeoTIFF
+              desde navegadores en GitHub Pages. Por ello, GeoATLAS utiliza bloques GeoTIFF
               multibanda sin pérdida de <strong>2° × 2°</strong> (DEFLATE + Predictor=3,
               INTERLEAVE=BAND) con índice espacial JSON y carga bajo demanda + caché local.
             </p>

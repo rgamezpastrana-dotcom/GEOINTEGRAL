@@ -427,7 +427,7 @@ export async function export3DViewToPng(
   ctx.font = `700 ${Math.round(12 * scale)}px ui-sans-serif, system-ui, sans-serif`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.fillText('GEOINTEGRAL · VISOR TERRENO 3D', padX, Math.round(12 * scale));
+  ctx.fillText('GeoATLAS · VISOR TERRENO 3D', padX, Math.round(12 * scale));
 
   const titleText = localityName?.trim()
     ? `Modelo Tridimensional de Relieve — ${localityName.trim()}`
@@ -513,13 +513,19 @@ export async function export3DViewToPng(
   ctx.textBaseline = 'top';
   ctx.fillText(cameraSummary, padX, footerY + Math.round(10 * scale));
 
-  ctx.fillStyle = '#94a3b8';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#cbd5e1';
   ctx.font = `500 ${Math.round(10.5 * scale)}px ui-sans-serif, system-ui, sans-serif`;
   ctx.fillText(
-    `Mapa base: ${basemapDef.label} · ${demLabel}`,
-    padX,
-    footerY + Math.round(29 * scale)
+    'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)',
+    totalW - padX,
+    footerY + Math.round(10 * scale)
   );
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = `500 ${Math.round(10.5 * scale)}px ui-sans-serif, system-ui, sans-serif`;
+  ctx.fillText(demLabel, padX, footerY + Math.round(29 * scale));
 
   ctx.textAlign = 'right';
   ctx.fillStyle = '#94a3b8';

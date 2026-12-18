@@ -2914,7 +2914,7 @@ export function buildHydrologyCsvText(
   });
 
   rows.push(['Seccion', 'Parametro', 'Valor', 'Unidad_o_Fuente'].map(esc).join(','));
-  rows.push(['Sitio', 'Localidad', localityName, 'GEOINTEGRAL'].map(esc).join(','));
+  rows.push(['Sitio', 'Localidad', localityName, 'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)'].map(esc).join(','));
   rows.push(['Sitio', 'Latitud', coords.lat.toFixed(6), 'WGS84'].map(esc).join(','));
   rows.push(['Sitio', 'Longitud', coords.lng.toFixed(6), 'WGS84'].map(esc).join(','));
   rows.push(['Sitio', 'Fecha de exportacion', exportDate, 'Hora local navegador'].map(esc).join(','));

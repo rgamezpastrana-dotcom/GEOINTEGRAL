@@ -500,7 +500,7 @@ export function renderProfileChartCanvas(
   ctx.fillStyle = '#64748b';
   ctx.font = '11px system-ui, sans-serif';
   ctx.fillText(
-    'Análisis Territorial · Relieve y Análisis Topográfico · R. Gámez-Pastrana — Universidad Veracruzana',
+    'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)',
     28,
     height - 18
   );
@@ -998,10 +998,10 @@ export async function exportSurfaceReportPdf(
   doc.setFontSize(13.5);
   doc.text('Reporte Morfométrico de Análisis de Superficie', marginX, 11);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8);
   doc.setTextColor(203, 213, 225);
   doc.text(
-    'Módulo Relieve y Análisis Topográfico (MDE) · R. Gámez-Pastrana — Universidad Veracruzana',
+    'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)',
     marginX,
     18
   );
@@ -1044,21 +1044,27 @@ export async function exportSurfaceReportPdf(
   // Mapa cartográfico de la zona delimitada
   let nextY = 53;
   if (zoneMap) {
-    const mapPdfH = 108;
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.text('Mapa de ubicación cartográfica', marginX, nextY + 2);
+    nextY += 5;
+
+    const mapPdfH = 104;
     doc.addImage(zoneMap.dataUrl, 'PNG', marginX, nextY, contentW, mapPdfH);
     doc.setDrawColor(148, 163, 184);
     doc.rect(marginX, nextY, contentW, mapPdfH);
 
-    doc.setFont('helvetica', 'italic');
-    doc.setFontSize(7.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.4);
     doc.setTextColor(100, 116, 139);
-    const layerNote = zoneMap.layerLabel ? ` + capa temática ${zoneMap.layerLabel}` : '';
+    const layerNote = zoneMap.layerLabel ? ` · Capa temática: ${zoneMap.layerLabel}` : '';
     doc.text(
-      `Figura 1. Delimitación cartográfica del área de estudio sobre mapa base ${zoneMap.basemapLabel}${layerNote}.`,
+      `Figura 1. Delimitación cartográfica del área de estudio${layerNote}.`,
       marginX,
       nextY + mapPdfH + 4
     );
-    nextY = nextY + mapPdfH + 9;
+    nextY = nextY + mapPdfH + 8;
   }
 
   // Tabla resumen de estadísticas morfométricas
@@ -1169,7 +1175,11 @@ export async function exportSurfaceReportPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(100, 116, 139);
-  doc.text('Análisis Territorial · Relieve y Análisis Topográfico (MDE)', marginX, 272);
+  doc.text(
+    'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)',
+    marginX,
+    272
+  );
   doc.text('Página 1 de 2', pageW - marginX, 272, { align: 'right' });
 
   // ============================================================================
@@ -1261,8 +1271,13 @@ export async function exportSurfaceReportPdf(
   );
 
   // Pie de página 2
+  doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
-  doc.text('R. Gámez-Pastrana — Universidad Veracruzana', marginX, 272);
+  doc.text(
+    'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)',
+    marginX,
+    272
+  );
   doc.text('Página 2 de 2', pageW - marginX, 272, { align: 'right' });
 
   doc.save(`reporte_superficie_relieve_${formatDateTag()}.pdf`);
@@ -1284,9 +1299,9 @@ export function exportProfileReportPdf(profile: TopographicProfileResult): void 
   doc.setFontSize(13.5);
   doc.text('Reporte de Perfil Topográfico', 14, 11);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8);
   doc.setTextColor(203, 213, 225);
-  doc.text('Análisis Territorial · R. Gámez-Pastrana — Universidad Veracruzana', 14, 18);
+  doc.text('Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)', 14, 18);
 
   doc.addImage(chartDataUrl, 'PNG', 14, 32, 188, 83);
 
@@ -1315,9 +1330,14 @@ export function exportProfileReportPdf(profile: TopographicProfileResult): void 
   doc.text(
     `Fuente: ${profile.sourceName} · CRS: ${profile.crsLabel} · Modalidad: ${profile.profileMode === 'fast' ? 'Rápido' : 'Detallado'} · Muestras: ${profile.totalSamplesCount} (${profile.validSamplesCount} válidas, ${profile.noDataSamplesCount} NoData) · Separación real: ~${profile.actualSpacingM.toFixed(1)} m · Tramos sin datos altimétricos: ${profile.missingElevationHorizontalM.toFixed(0)} m.`,
     14,
-    Math.min(262, endY + 8),
+    Math.min(258, endY + 8),
     { maxWidth: 188 }
   );
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)', 14, 272);
 
   doc.save(`reporte_perfil_topografico_${formatDateTag()}.pdf`);
 }
@@ -1571,7 +1591,7 @@ export async function exportReliefMapToPng300Dpi(
   ctx.fillStyle = '#cbd5e1';
   ctx.font = '23px system-ui, -apple-system, sans-serif';
   const baseLabelText = includeBasemap
-    ? `Base: ${effectiveBase.label}`
+    ? 'Con referencia cartográfica'
     : 'Capa temática pura (sin mapa base)';
   ctx.fillText(
     `Modelo MDE: ${demModelSource}  ·  Resolución MDE: ${demModelResolutionShort}  ·  ${baseLabelText}`,
@@ -2108,7 +2128,7 @@ export async function exportReliefMapToPng300Dpi(
       ? `  ·  ${OPENFREEMAP_LABELS_OVERLAY.attributionText}`
       : '';
     ctx.fillText(
-      `SRC: ${demMeta.crsCode} (${demMeta.crsName})${baseFooterPart}${labelsFooterPart}  ·  R. Gámez-Pastrana — Universidad Veracruzana`,
+      `SRC: ${demMeta.crsCode} (${demMeta.crsName})${baseFooterPart}${labelsFooterPart}  ·  Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)`,
       mapX + barPx + 42,
       footY + 54
     );

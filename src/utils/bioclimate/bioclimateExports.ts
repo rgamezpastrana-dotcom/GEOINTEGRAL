@@ -69,8 +69,8 @@ export function buildBioclimateCsvText(
     !isPointInMexicoTerritory(report.coordinates.lat, report.coordinates.lng, report.country);
 
   const rows: Array<Array<string | number | null | undefined>> = [
-    ['INFORME BIOCLIMÁTICO Y CLIMATOLÓGICO — GEOINTEGRAL'],
-    ['Créditos / Autoría', 'R. Gámez-Pastrana — Universidad Veracruzana'],
+    ['INFORME BIOCLIMÁTICO Y CLIMATOLÓGICO — GeoATLAS'],
+    ['Créditos / Autoría', 'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)'],
     ['Fecha de generación', report.timestamp],
     [''],
     ['1. METADATOS DEL SITIO Y FUENTE CLIMATOLÓGICA'],

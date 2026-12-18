@@ -793,7 +793,7 @@ export async function renderHydrologyMapCanvas(
   const basinHeader = basinMatch
     ? `${basinMatch.region.code} ${basinMatch.region.name} — Cuenca [${basinMatch.basin.id}] ${basinMatch.basin.nom} (DOF ${basinMatch.selectedYear})`
     : localityName;
-  ctx.fillText(`ANÁLISIS TERRITORIAL — MAPA HIDROLÓGICO: ${basinHeader}`.slice(0, 118), mapX, 46);
+  ctx.fillText(`GeoATLAS — MAPA HIDROLÓGICO: ${basinHeader}`.slice(0, 118), mapX, 46);
 
   const loadedUserCount = userVectorLayers
     ? Object.values(userVectorLayers).filter(Boolean).length
@@ -801,8 +801,8 @@ export async function renderHydrologyMapCanvas(
   ctx.fillStyle = '#475569';
   ctx.font = '17px sans-serif';
   const subtitleLine = network
-    ? `Sitio: ${localityName} (${coordinates.lat.toFixed(5)}°, ${coordinates.lng.toFixed(5)}° WGS84)  |  Radio: ${network.radiusKm} km  |  Estado: ${network.queryStatus}  |  Base: ${effectiveDef.label}`
-    : `Sitio: ${localityName} (${coordinates.lat.toFixed(5)}°, ${coordinates.lng.toFixed(5)}° WGS84)  |  Capas vectoriales del usuario: ${loadedUserCount}  |  Base: ${effectiveDef.label}`;
+    ? `Sitio: ${localityName} (${coordinates.lat.toFixed(5)}°, ${coordinates.lng.toFixed(5)}° WGS84)  |  Radio: ${network.radiusKm} km  |  Estado: ${network.queryStatus}`
+    : `Sitio: ${localityName} (${coordinates.lat.toFixed(5)}°, ${coordinates.lng.toFixed(5)}° WGS84)  |  Capas vectoriales del usuario: ${loadedUserCount}`;
   ctx.fillText(subtitleLine.slice(0, 145), mapX, 76);
 
   // Pie de fuentes y metadatos
@@ -810,14 +810,23 @@ export async function renderHydrologyMapCanvas(
   ctx.font = '14.5px sans-serif';
   const labelsAttrPart = labelsRendered ? ` • ${OPENFREEMAP_LABELS_OVERLAY.attributionText}` : '';
   const footerSources = network
-    ? `Fuentes: CONAGUA DOF 2020/2023 • Red: ${wwLabel ?? 'Sin datos'} • Cuerpos: ${wbLabel ?? 'Sin datos'} • Fecha: ${network.queriedAt} • GloFAS v4 • Base: ${effectiveDef.attributionText}${labelsAttrPart}`
-    : `Fuentes: CONAGUA DOF 2020/2023 • Capas vectoriales del usuario (${loadedUserCount}) • Copernicus EMS GloFAS v4 • Fecha: ${new Date().toLocaleDateString('es-MX')} • Base: ${effectiveDef.attributionText}${labelsAttrPart}`;
+    ? `Fuentes: CONAGUA DOF 2020/2023 • Red: ${wwLabel ?? 'Sin datos'} • Cuerpos: ${wbLabel ?? 'Sin datos'} • Fecha: ${network.queriedAt} • GloFAS v4 • ${effectiveDef.attributionText}${labelsAttrPart}`
+    : `Fuentes: CONAGUA DOF 2020/2023 • Capas vectoriales del usuario (${loadedUserCount}) • Copernicus EMS GloFAS v4 • Fecha: ${new Date().toLocaleDateString('es-MX')} • ${effectiveDef.attributionText}${labelsAttrPart}`;
   ctx.fillText(footerSources.slice(0, 175), mapX, height - 52);
   if (wmsCorsNotice) {
     ctx.fillStyle = '#b45309';
-    ctx.font = 'bold 14px sans-serif';
-    ctx.fillText(wmsCorsNotice.slice(0, 155), mapX, height - 24);
+    ctx.font = '14px sans-serif';
+    ctx.fillText(wmsCorsNotice.slice(0, 105), mapX, height - 24);
   }
+  ctx.fillStyle = '#475569';
+  ctx.font = '14px sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText(
+    'Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)',
+    mapX + mapW,
+    height - 24
+  );
+  ctx.textAlign = 'left';
 
   const dataUrl = canvas.toDataURL('image/png');
   return {
