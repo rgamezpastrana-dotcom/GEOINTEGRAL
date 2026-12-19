@@ -17,6 +17,8 @@ export interface ExportPdfMapContext {
   mapType: OpenBasemapId;
   selectedLocality?: NearbyLocality | null;
   labelsConfig?: import('../types/labels').GeographicLabelsConfig;
+  aoi?: import('../types/aoi').StudyAreaAoi | null;
+  aoiStyle?: import('../types/aoi').AoiStyleConfig;
 }
 
 /**
@@ -201,6 +203,8 @@ export async function exportToPDF(
       selectedLocality: mapContext.selectedLocality,
       terrestrialRoute: report.terrestrialRoute,
       labelsConfig: mapContext.labelsConfig,
+      aoi: mapContext.aoi,
+      aoiStyle: mapContext.aoiStyle,
     });
   }
 

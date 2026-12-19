@@ -20,6 +20,8 @@ import { renderOpenFreeMapLabelsCanvas } from '../labels/renderLabelsOverlayCanv
 import { injectPngDpi, type MapViewportSnapshot } from '../exportMapPng';
 import { renderTerrariumTileToHypsometricCanvas } from '../hypsometricRenderer';
 import { getWgs84MetersPerDeg } from './hydrologyService';
+import type { AoiStyleConfig, StudyAreaAoi } from '../../types/aoi';
+import { drawAoiBoundaryOnCanvas } from '../aoi/drawAoiOnCanvas';
 
 export interface RenderHydrologyMapOptions {
   coordinates: Coordinates;
@@ -37,6 +39,8 @@ export interface RenderHydrologyMapOptions {
   height?: number;
   showLabelsOverlay?: boolean;
   labelsConfig?: GeographicLabelsConfig;
+  aoi?: StudyAreaAoi | null;
+  aoiStyle?: AoiStyleConfig;
 }
 
 export interface RenderedHydrologyMapResult {
@@ -196,6 +200,8 @@ export async function renderHydrologyMapCanvas(
     userVectorLayers,
     userVectorLayerVisibility,
     showLabelsOverlay = false,
+    aoi,
+    aoiStyle,
   } = options;
 
   const width = options.width ?? 2400;
@@ -652,6 +658,20 @@ export async function renderHydrologyMapCanvas(
     }
   }
 
+  // 7b. Contorno del Área de estudio (AOI) activo
+  if (aoi && aoi.polygons.length > 0) {
+    drawAoiBoundaryOnCanvas(
+      ctx,
+      aoi,
+      aoiStyle,
+      (lat, lng) => {
+        const [x, y] = projectLatLng(lat, lng);
+        return { x, y };
+      },
+      4.5
+    );
+  }
+
   // 8. Marcador del punto de análisis
   const [siteX, siteY] = projectLatLng(coordinates.lat, coordinates.lng);
   ctx.save();
@@ -714,6 +734,15 @@ export async function renderHydrologyMapCanvas(
         label: `${styleCfg.label}: ${layer.fileName}`.slice(0, 42),
       });
     }
+  }
+
+  if (aoi && (!aoiStyle || aoiStyle.visible)) {
+    legendItems.push({
+      color: 'rgba(5, 150, 105, 0.2)',
+      stroke: aoiStyle?.strokeColor || '#059669',
+      kind: 'box',
+      label: `Área de estudio (AOI): ${aoi.name}`.slice(0, 44),
+    });
   }
 
   legendItems.push(

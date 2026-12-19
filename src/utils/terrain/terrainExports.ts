@@ -22,6 +22,8 @@ import {
 } from '../../types/labels';
 import { renderOpenFreeMapLabelsCanvas } from '../labels/renderLabelsOverlayCanvas';
 import { toDMS } from '../geo';
+import type { AoiStyleConfig, StudyAreaAoi } from '../../types/aoi';
+import { drawAoiBoundaryOnCanvas } from '../aoi/drawAoiOnCanvas';
 import {
   injectPngDpi,
   MapExportError,
@@ -1428,6 +1430,9 @@ export interface ExportReliefMapPngOptions {
   showLabelsOverlay?: boolean;
   /** Configuración completa de etiquetas geográficas OpenFreeMap */
   labelsConfig?: GeographicLabelsConfig;
+  /** Área de estudio (AOI) compartida activa */
+  aoi?: StudyAreaAoi | null;
+  aoiStyle?: AoiStyleConfig;
 }
 
 /**
@@ -1481,6 +1486,8 @@ export async function exportReliefMapToPng300Dpi(
     dpi = 300,
     showLabelsOverlay = false,
     labelsConfig,
+    aoi,
+    aoiStyle,
   } = opts;
 
   const effectiveLabelsConfig: GeographicLabelsConfig =
@@ -1847,6 +1854,19 @@ export async function exportReliefMapToPng300Dpi(
         ctx.lineWidth = 4;
         ctx.stroke();
       }
+    }
+
+    if (aoi && aoi.polygons.length > 0) {
+      drawAoiBoundaryOnCanvas(
+        ctx,
+        aoi,
+        aoiStyle,
+        (lat, lng) => {
+          const [x, y] = geoToMapXY(lat, lng);
+          return { x, y };
+        },
+        4.5
+      );
     }
 
     if (profileVertices.length >= 2) {

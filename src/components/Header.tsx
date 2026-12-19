@@ -20,6 +20,8 @@ interface HeaderProps {
   onLabelsWarning?: (message: string) => void;
   onPdfExportError?: (info: { message: string; alternatives: OpenBasemapId[] } | null) => void;
   onOpenWelcome?: () => void;
+  activeAoi?: import('../types/aoi').StudyAreaAoi | null;
+  aoiStyle?: import('../types/aoi').AoiStyleConfig;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -37,6 +39,8 @@ export const Header: React.FC<HeaderProps> = ({
   onLabelsWarning,
   onPdfExportError,
   onOpenWelcome,
+  activeAoi,
+  aoiStyle,
 }) => {
   const [copied, setCopied] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
@@ -72,6 +76,8 @@ Clima: ${report.climate.annualMeanTemp}°C promedio, ${report.climate.annualPrec
         mapType: activeBasemap,
         selectedLocality,
         labelsConfig,
+        aoi: activeAoi ?? null,
+        aoiStyle,
       });
       if (res?.labelsWarning) {
         onLabelsWarning?.(res.labelsWarning);

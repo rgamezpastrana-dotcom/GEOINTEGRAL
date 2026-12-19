@@ -720,6 +720,7 @@ export function useWorldClimAnalysis(
     handleUploadZonalGeoJson,
     handleSelectUploadedFeature,
     handleAnalyzeConaguaBasin,
+    runZonalForPolygon,
     handleCancelZonal,
     handleClearZonal,
     handleSelectBatchFile,

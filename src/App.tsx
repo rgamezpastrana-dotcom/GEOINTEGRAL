@@ -5,6 +5,12 @@ import { SearchBar } from './components/SearchBar';
 import { MapSection } from './components/MapSection';
 import { ModuleNavBar } from './components/ModuleNavBar';
 import { TerritorialModule } from './components/modules/TerritorialModule';
+import { AoiModule } from './components/modules/AoiModule';
+import { useAoiState } from './hooks/useAoiState';
+import {
+  aoiToSurfaceGeometrySelection,
+  aoiToWorldClimZonalPolygon,
+} from './utils/aoi/aoiGeodesy';
 import { useReliefAnalysis } from './hooks/useReliefAnalysis';
 import { useHydrologyAnalysis } from './hooks/useHydrologyAnalysis';
 import { useWorldClimAnalysis } from './hooks/useWorldClimAnalysis';
@@ -188,7 +194,7 @@ export default function App() {
   const [labelsNotice, setLabelsNotice] = useState<string | null>(null);
   const [showWelcome, setShowWelcome] = useState<boolean>(true);
   const [hasEnteredWorkspace, setHasEnteredWorkspace] = useState<boolean>(false);
-  const [activeModule, setActiveModule] = useState<AppModuleId>('territorial');
+  const [activeModule, setActiveModule] = useState<AppModuleId>('aoi');
   const [controlsOpen, setControlsOpen] = useState(true);
   const [resultsOpen, setResultsOpen] = useState(true);
   const [resultsExpanded, setResultsExpanded] = useState(false);
@@ -352,6 +358,8 @@ export default function App() {
     [performGeographicAnalysis]
   );
 
+  const aoiState = useAoiState();
+
   const relief = useReliefAnalysis(
     coordinates,
     activeModule === 'relief',
@@ -366,6 +374,35 @@ export default function App() {
     activeModule === 'worldclim',
     mapViewport,
     report?.localityName || 'Sitio de estudio'
+  );
+
+  const handleAnalyzeAoiInRelief = useCallback(() => {
+    if (!aoiState.aoi) return;
+    const selection = aoiToSurfaceGeometrySelection(aoiState.aoi);
+    setActiveModule('relief');
+    void relief.executeSurfaceAnalysis(selection);
+  }, [aoiState.aoi, relief]);
+
+  const handleAnalyzeAoiInWorldClim = useCallback(() => {
+    if (!aoiState.aoi) return;
+    const polygon = aoiToWorldClimZonalPolygon(aoiState.aoi);
+    setActiveModule('worldclim');
+    void worldclim.runZonalForPolygon(polygon);
+  }, [aoiState.aoi, worldclim]);
+
+  const handleOpenAoiInHydrology = useCallback(() => {
+    if (!aoiState.aoi) return;
+    setCoordinates(aoiState.aoi.centroid);
+    void performGeographicAnalysis(aoiState.aoi.centroid, aoiState.aoi.name);
+    setActiveModule('hydrology');
+  }, [aoiState.aoi, performGeographicAnalysis]);
+
+  const handleUseAoiCentroid = useCallback(
+    (coords: Coordinates, label?: string) => {
+      setCoordinates(coords);
+      void performGeographicAnalysis(coords, label);
+    },
+    [performGeographicAnalysis]
   );
 
   // Manejador de cálculo de ruta terrestre para una localidad específica
@@ -513,6 +550,8 @@ export default function App() {
           mapType: altBasemap,
           selectedLocality,
           labelsConfig,
+          aoi: aoiState.aoi,
+          aoiStyle: aoiState.style,
         });
         if (res?.labelsWarning) {
           setLabelsNotice(res.labelsWarning);
@@ -551,6 +590,8 @@ export default function App() {
           onLabelsWarning={setLabelsNotice}
           onPdfExportError={setPdfExportError}
           onOpenWelcome={handleOpenWelcome}
+          activeAoi={aoiState.aoi}
+          aoiStyle={aoiState.style}
           controlsOpen={controlsOpen}
           resultsOpen={resultsOpen}
           onToggleControls={() => setControlsOpen(v => !v)}
@@ -631,6 +672,13 @@ export default function App() {
           onSelectModule={setActiveModule}
           report={report}
           isLoading={isLoading}
+          aoiBadge={
+            aoiState.aoi
+              ? `${aoiState.aoi.areaKm2.toLocaleString('es-MX', {
+                  maximumFractionDigits: aoiState.aoi.areaKm2 < 10 ? 2 : 1,
+                })} km²`
+              : null
+          }
           hydrologyBadge={
             hydrology.state.basinMatch
               ? hydrology.state.basinMatch.region.code
@@ -730,6 +778,20 @@ export default function App() {
             onUndoDraftVertex: worldclim.handleUndoDraftVertex,
             onCancelDrawing: worldclim.handleCancelDrawing,
           }}
+          aoiProps={{
+            aoi: aoiState.aoi,
+            style: aoiState.style,
+            drawDraft: aoiState.drawDraft,
+            isPickingSiteOnMap: aoiState.isPickingSiteOnMap,
+            siteDraftCenter: aoiState.siteDraftCenter,
+            fitBoundsRequest: aoiState.fitBoundsRequest,
+            onMapClickForAoi: aoiState.handleMapClickForAoi,
+            onFinishDraw: aoiState.finishDraw,
+            onUndoDrawVertex: aoiState.undoDrawVertex,
+            onCancelDraw: aoiState.cancelDraw,
+            onMoveEditVertex: aoiState.moveEditVertex,
+            onDeleteEditVertex: aoiState.deleteEditVertex,
+          }}
         />
 
           </section>
@@ -752,6 +814,7 @@ export default function App() {
               <ModuleControlsContext.Provider value={controlsHost}>
         {/* Estado de Carga Global */}
         {isLoading &&
+          activeModule !== 'aoi' &&
           activeModule !== 'relief' &&
           activeModule !== 'hydrology' &&
           activeModule !== 'worldclim' && (
@@ -759,6 +822,30 @@ export default function App() {
             <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
             <span>Calculando coordenadas UTM, altitud msnm, clima según Enriqueta García y rumbos...</span>
           </div>
+        )}
+
+        {/* Módulo 1: Área de estudio (AOI) centralizada */}
+        {activeModule === 'aoi' && (
+          <AoiModule
+            aoiState={aoiState}
+            currentCoordinates={coordinates}
+            onMovePointToCentroid={(coords) => handleUseAoiCentroid(coords)}
+            onLaunchReliefAnalysis={handleAnalyzeAoiInRelief}
+            onLaunchWorldClimZonal={handleAnalyzeAoiInWorldClim}
+            onLaunchHydrologyView={handleOpenAoiInHydrology}
+            onOpenTerritorialAtCentroid={() => {
+              if (aoiState.aoi) {
+                handleUseAoiCentroid(aoiState.aoi.centroid, `Centroide: ${aoiState.aoi.name}`);
+              }
+              setActiveModule('territorial');
+            }}
+            onOpenClimateAtCentroid={() => {
+              if (aoiState.aoi) {
+                handleUseAoiCentroid(aoiState.aoi.centroid, `Centroide: ${aoiState.aoi.name}`);
+              }
+              setActiveModule('climate');
+            }}
+          />
         )}
 
         {/* Renderizado del módulo temático seleccionado */}
@@ -773,6 +860,8 @@ export default function App() {
             isLoadingRoute={isLoadingRoute}
             isLoading={isLoading}
             onOpenModule={setActiveModule}
+            activeAoi={aoiState.aoi}
+            onUseAoiCentroid={handleUseAoiCentroid}
           />
         )}
 
@@ -793,6 +882,9 @@ export default function App() {
             selectedLocality={selectedLocality}
             labelsConfig={labelsConfig}
             onLabelsWarning={setLabelsNotice}
+            activeAoi={aoiState.aoi}
+            aoiStyle={aoiState.style}
+            onUseAoiCentroid={handleUseAoiCentroid}
           />
         )}
 
@@ -853,6 +945,9 @@ export default function App() {
             onCancelProfile={relief.cancelProfileAnalysis}
             onClearProfile={relief.clearProfileAnalysis}
             onHoverProfileSample={relief.handleHoverProfileSample}
+            activeAoi={aoiState.aoi}
+            aoiStyle={aoiState.style}
+            onAnalyzeActiveAoi={handleAnalyzeAoiInRelief}
           />
         )}
 
@@ -864,6 +959,8 @@ export default function App() {
             activeBasemap={activeBasemap}
             getMapViewport={getMapViewport}
             labelsConfig={labelsConfig}
+            activeAoi={aoiState.aoi}
+            aoiStyle={aoiState.style}
             onReferenceYearChange={hydrology.setReferenceYear}
             onRefresh={hydrology.refreshAnalysis}
             onToggleWmsLayer={hydrology.toggleWmsLayer}
@@ -932,6 +1029,8 @@ export default function App() {
             onClearBatch={worldclim.handleClearBatch}
             onClearSessionPoints={worldclim.handleClearSessionPoints}
             onFitToBounds={worldclim.requestFitToBounds}
+            activeAoi={aoiState.aoi}
+            onAnalyzeActiveAoi={handleAnalyzeAoiInWorldClim}
           />
         )}
         </Suspense>

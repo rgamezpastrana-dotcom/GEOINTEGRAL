@@ -16,6 +16,8 @@ import {
   renderTerrariumTileToHypsometricCanvas,
 } from './hypsometricRenderer';
 import { getFullDMS } from './geo';
+import type { AoiStyleConfig, StudyAreaAoi } from '../types/aoi';
+import { drawAoiBoundaryOnCanvas } from './aoi/drawAoiOnCanvas';
 
 export type ExportMapLayerType = OpenBasemapId;
 export type ExportPngDpi = 300 | 600;
@@ -45,6 +47,8 @@ export interface ExportMapPngOptions {
   dpi?: ExportPngDpi;
   showLabelsOverlay?: boolean;
   labelsConfig?: GeographicLabelsConfig;
+  aoi?: StudyAreaAoi | null;
+  aoiStyle?: AoiStyleConfig;
 }
 
 export type MapExportErrorCode =
@@ -853,6 +857,8 @@ export async function renderCartographicMapCanvas(
     compactLayout = false,
     showLabelsOverlay = false,
     labelsConfig,
+    aoi,
+    aoiStyle,
   } = options;
 
   const effectiveLabelsConfig: GeographicLabelsConfig =
@@ -1270,6 +1276,11 @@ export async function renderCartographicMapCanvas(
       }
     }
     ctx.restore();
+  }
+
+  // Dibujar contorno del Área de estudio (AOI) activo si existe
+  if (aoi && aoi.polygons.length > 0) {
+    drawAoiBoundaryOnCanvas(ctx, aoi, aoiStyle, latLngToCanvas, compactLayout ? 4 : 5);
   }
 
   // Dibujar ruta terrestre activa si existe

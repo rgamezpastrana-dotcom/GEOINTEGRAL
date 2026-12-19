@@ -137,6 +137,9 @@ interface ReliefModuleProps {
   labelsConfig?: import('../../types/labels').GeographicLabelsConfig;
   onToggleLabelsOverlay?: (next: boolean) => void;
   onLabelsWarning?: (message: string) => void;
+  activeAoi?: import('../../types/aoi').StudyAreaAoi | null;
+  aoiStyle?: import('../../types/aoi').AoiStyleConfig;
+  onAnalyzeActiveAoi?: () => void;
 }
 
 const fmt = (val: number | null | undefined, digits = 2, suffix = ''): string => {
@@ -200,6 +203,9 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
   onCancelProfile,
   onClearProfile,
   onHoverProfileSample,
+  activeAoi,
+  aoiStyle,
+  onAnalyzeActiveAoi,
 }) => {
   const [subTab, setSubTab] = useState<ReliefSubTab>('layers');
   const [cogUrlInput, setCogUrlInput] = useState('');
@@ -370,6 +376,8 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
         includeStudyOverlays: pngIncludeOverlays,
         dpi: pngDpi,
         labelsConfig,
+        aoi: activeAoi ?? null,
+        aoiStyle,
       });
       if (res?.labelsWarning) {
         onLabelsWarning?.(res.labelsWarning);
@@ -428,6 +436,37 @@ export const ReliefModule: React.FC<ReliefModuleProps> = ({
 
       {/* Cabecera compacta del módulo + sub-navegación */}
       <ModuleControls>
+        {activeAoi && onAnalyzeActiveAoi && (
+          <div className="bg-teal-50/80 border border-teal-200 rounded-xl p-3 mb-3 text-xs text-teal-950 space-y-2">
+            <div className="min-w-0">
+              <div className="text-[10px] font-bold uppercase tracking-wide text-teal-700">
+                Área de estudio compartida (AOI)
+              </div>
+              <div className="font-semibold text-slate-900 truncate">{activeAoi.name}</div>
+              <div className="text-[10px] font-mono tabular-nums text-teal-800">
+                {activeAoi.areaKm2.toLocaleString('es-MX', { maximumFractionDigits: 2 })} km² ·{' '}
+                {activeAoi.sourceName}
+              </div>
+            </div>
+            <button
+              id="relief-run-aoi-surface-btn"
+              type="button"
+              disabled={isAnalyzingSurface}
+              onClick={() => {
+                setSubTab('surface');
+                onAnalyzeActiveAoi();
+              }}
+              className="w-full py-1.5 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 transition"
+            >
+              {isAnalyzingSurface ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <AreaChart className="w-3.5 h-3.5" />
+              )}
+              <span>Analizar relieve superficial del AOI activo</span>
+            </button>
+          </div>
+        )}
 <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>

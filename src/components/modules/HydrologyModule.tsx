@@ -61,6 +61,8 @@ interface HydrologyModuleProps {
   onClearUserVectorLayer: (category: UserHydroLayerCategory) => void;
   onClearAllUserVectorLayers: () => void;
   labelsConfig?: import('../../types/labels').GeographicLabelsConfig;
+  activeAoi?: import('../../types/aoi').StudyAreaAoi | null;
+  aoiStyle?: import('../../types/aoi').AoiStyleConfig;
 }
 
 interface UserLayerCategoryMeta {
@@ -120,6 +122,8 @@ export const HydrologyModule: React.FC<HydrologyModuleProps> = ({
   onClearUserVectorLayer,
   onClearAllUserVectorLayers,
   labelsConfig,
+  activeAoi,
+  aoiStyle,
 }) => {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingMapPng, setIsExportingMapPng] = useState(false);
@@ -171,6 +175,8 @@ export const HydrologyModule: React.FC<HydrologyModuleProps> = ({
         userVectorLayers,
         userVectorLayerVisibility,
         labelsConfig,
+        aoi: activeAoi ?? null,
+        aoiStyle,
       });
       const combinedNotice = [wmsCorsNotice, labelsWarning].filter(Boolean).join(' ');
       if (combinedNotice) setExportNotice(combinedNotice);
@@ -203,6 +209,8 @@ export const HydrologyModule: React.FC<HydrologyModuleProps> = ({
         userVectorLayerVisibility,
         activeBasemap,
         viewport: getMapViewport(),
+        aoi: activeAoi ?? null,
+        aoiStyle,
       });
       if (wmsCorsNotice) setExportNotice(wmsCorsNotice);
     } catch (err) {
@@ -439,6 +447,29 @@ export const HydrologyModule: React.FC<HydrologyModuleProps> = ({
           </div>
         )}
       </div>
+
+      {activeAoi && (
+        <div className="bg-sky-50/80 border border-sky-200 rounded-xl px-4 py-2.5 text-xs text-sky-950 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0">
+            <Info className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+            <div className="min-w-0 leading-snug">
+              <span className="font-semibold">AOI activo en mapa: {activeAoi.name}</span>{' '}
+              <span className="font-mono text-[11px] text-sky-800">
+                ({activeAoi.areaKm2.toLocaleString('es-MX', { maximumFractionDigits: 2 })} km²)
+              </span>
+              . El contorno del AOI se mantiene visible como referencia y se incluye en el mapa e
+              informe hidrológico PDF.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelectCoordinates(activeAoi.centroid, `AOI: ${activeAoi.name}`)}
+            className="px-2.5 py-1 rounded-md bg-white hover:bg-sky-100 border border-sky-300 text-sky-900 text-[11px] font-semibold transition shrink-0"
+          >
+            Identificar cuenca en centroide del AOI
+          </button>
+        </div>
+      )}
 
       {/* SECCIÓN 1: Encuadre Hidrológico Oficial CONAGUA (DOF 2023 + Histórico 2020) */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5">

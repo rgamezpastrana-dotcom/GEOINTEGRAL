@@ -1,6 +1,7 @@
 import React from 'react';
-import { CloudSun, ArrowRight, MapPin, Globe2, Loader2 } from 'lucide-react';
-import { LocationReport, NearbyLocality, TerrestrialRoute } from '../../types';
+import { CloudSun, ArrowRight, MapPin, Globe2, Loader2, Info } from 'lucide-react';
+import { Coordinates, LocationReport, NearbyLocality, TerrestrialRoute } from '../../types';
+import type { StudyAreaAoi } from '../../types/aoi';
 import { AppModuleId } from '../../config/modules';
 import { CoordinatesPanel } from '../CoordinatesPanel';
 import { ElevationPanel } from '../ElevationPanel';
@@ -16,6 +17,8 @@ interface TerritorialModuleProps {
   isLoadingRoute: boolean;
   isLoading: boolean;
   onOpenModule: (moduleId: AppModuleId) => void;
+  activeAoi?: StudyAreaAoi | null;
+  onUseAoiCentroid?: (coords: Coordinates, label?: string) => void;
 }
 
 export const TerritorialModule: React.FC<TerritorialModuleProps> = ({
@@ -28,11 +31,47 @@ export const TerritorialModule: React.FC<TerritorialModuleProps> = ({
   isLoadingRoute,
   isLoading,
   onOpenModule,
+  activeAoi,
+  onUseAoiCentroid,
 }) => {
   const garcia = report.climate.garcia;
 
   return (
     <div className="space-y-4">
+      {activeAoi && (
+        <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl px-4 py-2.5 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0">
+            <Info className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+            <div className="min-w-0 leading-snug">
+              <span className="font-semibold">AOI activo: {activeAoi.name}</span>{' '}
+              <span className="font-mono text-[11px] text-emerald-800">
+                ({activeAoi.areaKm2.toLocaleString('es-MX', { maximumFractionDigits: 2 })} km²)
+              </span>
+              . Este módulo realiza <strong>consultas puntuales</strong> sobre el marcador
+              seleccionado y no calcula estadísticas zonales del polígono completo.
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onUseAoiCentroid && (
+              <button
+                type="button"
+                onClick={() => onUseAoiCentroid(activeAoi.centroid, `Centroide: ${activeAoi.name}`)}
+                className="px-2.5 py-1 rounded-md bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-[11px] font-semibold transition"
+              >
+                Consultar centroide del AOI
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onOpenModule('aoi')}
+              className="px-2 py-1 rounded-md bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold transition"
+            >
+              Ver ficha AOI
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 1. Panel de Sistemas de Coordenadas (DD, DMS, UTM) */}
       <CoordinatesPanel
         coordinates={report.coordinates}

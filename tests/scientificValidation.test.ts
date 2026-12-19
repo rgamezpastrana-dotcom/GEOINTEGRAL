@@ -2810,5 +2810,142 @@ describe('13. Visor Terreno 3D — Exportación PNG, azimut y telemetría de cá
   });
 });
 
+describe('Módulo Área de estudio (AOI) — Geodesia WGS84, exportación e integración', () => {
+  it('calcula superficie (km², ha) y perímetro (km) geodésicos WGS84 exactos para un buffer circular de 10 km', async () => {
+    const { buildGeodesicCircleRing, buildStudyAreaAoi } = await import('../src/utils/aoi/aoiGeodesy');
+    const center = { lat: 19.5438, lng: -96.9102 }; // Xalapa, Veracruz
+    const ring = buildGeodesicCircleRing(center, 10, 128);
+    const aoi = buildStudyAreaAoi({
+      name: 'Xalapa (buffer 10 km)',
+      method: 'site_buffer',
+      sourceName: 'Delimitación geodésica GeoATLAS',
+      polygons: [{ outer: ring, holes: [] }],
+      circleCenter: center,
+      circleRadiusKm: 10,
+    });
+
+    const expectedAreaKm2 = Math.PI * 10 * 10; // ~314.159 km²
+    const expectedPerimKm = 2 * Math.PI * 10; // ~62.832 km
+    assertClose(aoi.areaKm2, expectedAreaKm2, 1.5, 'Área geodésica círculo r=10 km');
+    assertClose(aoi.areaHa, aoi.areaKm2 * 100, 0.01, 'Conversión exacta km² -> ha');
+    assertClose(aoi.perimeterKm, expectedPerimKm, 0.25, 'Perímetro Vincenty círculo r=10 km');
+    assert.equal(aoi.crsCode, 'EPSG:4326');
+    assert.equal(aoi.polygonCount, 1);
+    assert.equal(aoi.holeCount, 0);
+  });
+
+  it('descuenta correctamente huecos interiores en el área geodésica y soporta serialización GeoJSON, KML y CSV', async () => {
+    const {
+      buildGeodesicCircleRing,
+      buildStudyAreaAoi,
+      serializeAoiToGeoJson,
+      serializeAoiToKml,
+      serializeAoiToCsv,
+      aoiToSurfaceGeometrySelection,
+      aoiToWorldClimZonalPolygon,
+    } = await import('../src/utils/aoi/aoiGeodesy');
+
+    const center = { lat: 19.0305, lng: -97.2681 }; // Pico de Orizaba
+    const outer = buildGeodesicCircleRing(center, 10, 96);
+    const hole = buildGeodesicCircleRing(center, 5, 96);
+    const aoi = buildStudyAreaAoi({
+      name: 'Anillo Pico de Orizaba',
+      method: 'import_geojson',
+      sourceName: 'Prueba geodésica con hueco',
+      polygons: [{ outer, holes: [hole] }],
+    });
+
+    const expectedNetKm2 = Math.PI * (10 * 10 - 5 * 5); // ~235.619 km²
+    assertClose(aoi.areaKm2, expectedNetKm2, 1.5, 'Área neta descontando hueco r=5 km');
+    assert.equal(aoi.holeCount, 1);
+
+    // Exportación GeoJSON, KML y CSV con créditos exactos de GeoATLAS
+    const geojsonStr = serializeAoiToGeoJson(aoi);
+    const parsedGeo = JSON.parse(geojsonStr);
+    assert.equal(parsedGeo.type, 'FeatureCollection');
+    assert.equal(parsedGeo.features[0].geometry.type, 'Polygon');
+    assert.equal(parsedGeo.features[0].geometry.coordinates.length, 2);
+    assert.ok(geojsonStr.includes('Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)'));
+
+    const kmlStr = serializeAoiToKml(aoi);
+    assert.ok(kmlStr.includes('<outerBoundaryIs>'));
+    assert.ok(kmlStr.includes('<innerBoundaryIs>'));
+    assert.ok(kmlStr.includes('Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)'));
+
+    const csvStr = serializeAoiToCsv(aoi);
+    assert.ok(csvStr.includes('Superficie (km²)'));
+    assert.ok(csvStr.includes('Superficie (hectáreas)'));
+    assert.ok(csvStr.includes('Generado mediante GeoATLAS (R. Gámez-Pastrana, Universidad Veracruzana)'));
+
+    // Adaptadores de geometría hacia Relieve y WorldClim 2.1
+    const reliefSel = aoiToSurfaceGeometrySelection(aoi);
+    assert.equal(reliefSel.polygons?.length, 1);
+    assert.equal(reliefSel.polygons?.[0].holes.length, 1);
+
+    const wcPoly = aoiToWorldClimZonalPolygon(aoi);
+    assert.equal(wcPoly.polygonsLngLat.length, 1);
+    assert.equal(wcPoly.polygonsLngLat[0].length, 2);
+  });
+
+  it('valida e importa GeoJSON multi-entidad con huecos manteniendo selección individual o múltiple', async () => {
+    const { parseAoiVectorFile } = await import('../src/utils/aoi/aoiImporters');
+    const sampleGeoJson = JSON.stringify({
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { NOMBRE: 'Polígono Norte' },
+          geometry: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [-97.0, 19.5],
+                [-96.9, 19.5],
+                [-96.9, 19.6],
+                [-97.0, 19.6],
+                [-97.0, 19.5],
+              ],
+            ],
+          },
+        },
+        {
+          type: 'Feature',
+          properties: { NOMBRE: 'Polígono Sur con Hueco' },
+          geometry: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [-97.0, 19.3],
+                [-96.8, 19.3],
+                [-96.8, 19.45],
+                [-97.0, 19.45],
+                [-97.0, 19.3],
+              ],
+              [
+                [-96.95, 19.35],
+                [-96.85, 19.35],
+                [-96.85, 19.4],
+                [-96.95, 19.4],
+                [-96.95, 19.35],
+              ],
+            ],
+          },
+        },
+      ],
+    });
+    const fakeFile = new File([sampleGeoJson], 'zonas_veracruz.geojson', {
+      type: 'application/geo+json',
+    });
+    const parsed = await parseAoiVectorFile(fakeFile);
+    assert.equal(parsed.format, 'geojson');
+    assert.equal(parsed.features.length, 2);
+    assert.equal(parsed.features[0].name, 'Polígono Norte');
+    assert.equal(parsed.features[1].name, 'Polígono Sur con Hueco');
+    assert.equal(parsed.features[1].holeCount, 1);
+    assert.ok(parsed.features[0].areaKm2 > 100 && parsed.features[0].areaKm2 < 130);
+  });
+});
+
+
 
 

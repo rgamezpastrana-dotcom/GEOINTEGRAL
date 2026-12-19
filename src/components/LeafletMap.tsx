@@ -54,6 +54,32 @@ import type {
   WorldClimZonalPolygon,
 } from '../types/worldclim';
 import { formatWorldClimValue } from '../data/worldclimVariables';
+import type {
+  AoiDrawDraftState,
+  AoiStyleConfig,
+  StudyAreaAoi,
+} from '../types/aoi';
+import type { AoiFitBoundsRequest } from '../hooks/useAoiState';
+import {
+  buildGeodesicCircleRing,
+  buildRectangleRing,
+  vincentyDistanceMetersWgs84,
+} from '../utils/aoi/aoiGeodesy';
+
+export interface LeafletAoiOverlayProps {
+  aoi: StudyAreaAoi | null;
+  style: AoiStyleConfig;
+  drawDraft: AoiDrawDraftState;
+  isPickingSiteOnMap: boolean;
+  siteDraftCenter: Coordinates | null;
+  fitBoundsRequest: AoiFitBoundsRequest | null;
+  onMapClickForAoi: (coord: Coordinates) => boolean;
+  onFinishDraw: () => void;
+  onUndoDrawVertex: () => void;
+  onCancelDraw: () => void;
+  onMoveEditVertex: (polyIdx: number, ringIdx: number, vertexIdx: number, coord: Coordinates) => void;
+  onDeleteEditVertex: (polyIdx: number, ringIdx: number, vertexIdx: number) => void;
+}
 
 export interface LeafletWorldClimOverlayProps {
   isWorldClimModuleActive: boolean;
@@ -120,6 +146,7 @@ interface LeafletMapProps {
   reliefProps?: LeafletReliefOverlayProps;
   hydrologyProps?: LeafletHydrologyOverlayProps;
   worldclimProps?: LeafletWorldClimOverlayProps;
+  aoiProps?: LeafletAoiOverlayProps;
   labelsConfig?: GeographicLabelsConfig;
   onLabelsError?: (message: string) => void;
 }
@@ -177,6 +204,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   reliefProps,
   hydrologyProps,
   worldclimProps,
+  aoiProps,
   labelsConfig = DEFAULT_GEOGRAPHIC_LABELS_CONFIG,
   onLabelsError,
 }) => {
@@ -199,6 +227,9 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   const hydroVectorGroupRef = useRef<L.LayerGroup | null>(null);
   const worldclimRasterRef = useRef<L.ImageOverlay | null>(null);
   const worldclimVectorGroupRef = useRef<L.LayerGroup | null>(null);
+  const aoiLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const aoiHoverPreviewGroupRef = useRef<L.LayerGroup | null>(null);
+  const lastAoiFitNonceRef = useRef<number>(aoiProps?.fitBoundsRequest?.nonce ?? 0);
   const lastHydroFitRequestIdRef = useRef<number>(hydrologyProps?.fitBoundsTarget?.requestId ?? 0);
   const lastWorldClimFitRequestIdRef = useRef<number>(
     worldclimProps?.fitBoundsTarget?.requestId ?? 0
@@ -216,6 +247,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   const labelsConfigRef = useRef(labelsConfig);
   const reliefPropsRef = useRef(reliefProps);
   const worldclimPropsRef = useRef(worldclimProps);
+  const aoiPropsRef = useRef(aoiProps);
   const basemapSwitchTokenRef = useRef<number>(0);
   const lastFitRequestIdRef = useRef<number>(reliefProps?.fitBoundsTarget?.requestId ?? 0);
   const suppressAutoPanUntilRef = useRef<number>(0);
@@ -249,6 +281,10 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   useEffect(() => {
     worldclimPropsRef.current = worldclimProps;
   }, [worldclimProps]);
+
+  useEffect(() => {
+    aoiPropsRef.current = aoiProps;
+  }, [aoiProps]);
 
   // Inicializar mapa principal de Leaflet (una sola vez; posición y zoom se conservan al cambiar mapa base)
   useEffect(() => {
@@ -296,6 +332,15 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     };
 
     map.on('click', (e: L.LeafletMouseEvent) => {
+      const ap = aoiPropsRef.current;
+      if (
+        ap &&
+        (ap.isPickingSiteOnMap ||
+          (ap.drawDraft.mode !== 'none' && ap.drawDraft.mode !== 'edit_vertices'))
+      ) {
+        const consumed = ap.onMapClickForAoi({ lat: e.latlng.lat, lng: e.latlng.lng });
+        if (consumed) return;
+      }
       const wp = worldclimPropsRef.current;
       if (wp && wp.isWorldClimModuleActive && wp.isDrawingPolygon && wp.onMapDrawClick) {
         wp.onMapDrawClick({ lat: e.latlng.lat, lng: e.latlng.lng });
@@ -309,7 +354,13 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       onCoordinatesChangeRef.current({ lat: e.latlng.lat, lng: e.latlng.lng });
     });
 
-    map.on('dblclick', () => {
+    map.on('dblclick', (e: L.LeafletMouseEvent) => {
+      const ap = aoiPropsRef.current;
+      if (ap && ap.drawDraft.mode === 'polygon' && ap.drawDraft.vertices.length >= 3) {
+        L.DomEvent.stop(e);
+        ap.onFinishDraw();
+        return;
+      }
       const wp = worldclimPropsRef.current;
       if (wp && wp.isWorldClimModuleActive && wp.isDrawingPolygon && wp.onMapDrawDoubleClick) {
         wp.onMapDrawDoubleClick();
@@ -319,6 +370,76 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       if (rp && (rp.activeTool === 'profile' || rp.activeTool === 'polygon') && rp.onReliefMapDoubleClick) {
         rp.onReliefMapDoubleClick();
       }
+    });
+
+    map.on('mousemove', (e: L.LeafletMouseEvent) => {
+      const ap = aoiPropsRef.current;
+      if (aoiHoverPreviewGroupRef.current && map.hasLayer(aoiHoverPreviewGroupRef.current)) {
+        map.removeLayer(aoiHoverPreviewGroupRef.current);
+        aoiHoverPreviewGroupRef.current = null;
+      }
+      if (!ap) return;
+      const mode = ap.drawDraft.mode;
+      const verts = ap.drawDraft.vertices;
+      if (mode === 'none' || mode === 'edit_vertices' || verts.length === 0) return;
+
+      const hoverCoord: Coordinates = { lat: e.latlng.lat, lng: e.latlng.lng };
+      const previewGroup = L.layerGroup();
+      const stroke = ap.style.strokeColor || '#059669';
+
+      if (mode === 'circle' && verts.length === 1) {
+        const centerPt = verts[0];
+        const distKm =
+          vincentyDistanceMetersWgs84(centerPt.lat, centerPt.lng, hoverCoord.lat, hoverCoord.lng) / 1000;
+        if (distKm >= 0.05) {
+          const ring = buildGeodesicCircleRing(centerPt, distKm, 64);
+          L.polygon(
+            ring.map(([lng, lat]) => [lat, lng] as [number, number]),
+            {
+              color: stroke,
+              weight: 2,
+              dashArray: '5, 5',
+              fillColor: stroke,
+              fillOpacity: 0.14,
+              interactive: false,
+            }
+          ).addTo(previewGroup);
+          L.polyline(
+            [
+              [centerPt.lat, centerPt.lng],
+              [hoverCoord.lat, hoverCoord.lng],
+            ],
+            { color: stroke, weight: 1.5, dashArray: '3, 4', interactive: false }
+          )
+            .bindTooltip(`Radio: ${distKm.toFixed(2)} km`, { permanent: true, direction: 'center' })
+            .addTo(previewGroup);
+        }
+      } else if (mode === 'rectangle' && verts.length === 1) {
+        const ring = buildRectangleRing(verts[0], hoverCoord);
+        L.polygon(
+          ring.map(([lng, lat]) => [lat, lng] as [number, number]),
+          {
+            color: stroke,
+            weight: 2,
+            dashArray: '5, 5',
+            fillColor: stroke,
+            fillOpacity: 0.14,
+            interactive: false,
+          }
+        ).addTo(previewGroup);
+      } else if (mode === 'polygon' && verts.length >= 1) {
+        const last = verts[verts.length - 1];
+        L.polyline(
+          [
+            [last.lat, last.lng],
+            [hoverCoord.lat, hoverCoord.lng],
+          ],
+          { color: stroke, weight: 1.8, dashArray: '4, 4', interactive: false }
+        ).addTo(previewGroup);
+      }
+
+      previewGroup.addTo(map);
+      aoiHoverPreviewGroupRef.current = previewGroup;
     });
 
     map.on('moveend', emitViewport);
@@ -2223,6 +2344,201 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       { padding: [36, 36], maxZoom: 13, animate: true }
     );
   }, [worldclimProps?.fitBoundsTarget]);
+
+  // Capa persistente del Área de estudio (AOI), borrador de dibujo y editor interactivo de vértices
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (aoiLayerGroupRef.current) {
+      if (map.hasLayer(aoiLayerGroupRef.current)) {
+        map.removeLayer(aoiLayerGroupRef.current);
+      }
+      aoiLayerGroupRef.current = null;
+    }
+    if (aoiHoverPreviewGroupRef.current) {
+      if (map.hasLayer(aoiHoverPreviewGroupRef.current)) {
+        map.removeLayer(aoiHoverPreviewGroupRef.current);
+      }
+      aoiHoverPreviewGroupRef.current = null;
+    }
+
+    if (!aoiProps) return;
+    const { aoi, style, drawDraft, isPickingSiteOnMap, siteDraftCenter } = aoiProps;
+
+    const group = L.layerGroup();
+    const stroke = style.strokeColor || '#059669';
+
+    // Cursor de precisión cuando se dibuja o se selecciona punto en mapa
+    const containerEl = map.getContainer();
+    if (isPickingSiteOnMap || (drawDraft.mode !== 'none' && drawDraft.mode !== 'edit_vertices')) {
+      containerEl.style.cursor = 'crosshair';
+    } else {
+      containerEl.style.cursor = '';
+    }
+
+    // 1. AOI activo (visible en todos los módulos si style.visible es true y no se están editando vértices)
+    if (aoi && style.visible && drawDraft.mode !== 'edit_vertices') {
+      for (const poly of aoi.polygons) {
+        const ringsLatLng: [number, number][][] = [
+          poly.outer.map(([lng, lat]) => [lat, lng]),
+          ...poly.holes.map((h) => h.map(([lng, lat]) => [lat, lng])),
+        ];
+        const lPoly = L.polygon(ringsLatLng, {
+          color: stroke,
+          weight: 2.6,
+          opacity: 0.95,
+          fillColor: stroke,
+          fillOpacity: style.fillOpacity,
+        });
+        lPoly.bindTooltip(
+          `<strong>AOI: ${escapeHtmlSafe(aoi.name)}</strong><br/>Superficie: ${aoi.areaKm2.toLocaleString('es-MX', { maximumFractionDigits: 2 })} km² (${aoi.areaHa.toLocaleString('es-MX', { maximumFractionDigits: 1 })} ha)<br/>Fuente: ${escapeHtmlSafe(aoi.sourceName)}`,
+          { sticky: true }
+        );
+        lPoly.addTo(group);
+      }
+    }
+
+    // 2. Edición interactiva de vértices del AOI (arrastrar para mover, clic derecho para eliminar)
+    if (drawDraft.mode === 'edit_vertices' && drawDraft.editablePolygons) {
+      drawDraft.editablePolygons.forEach((poly, polyIdx) => {
+        const ringsLatLng: [number, number][][] = [
+          poly.outer.map(([lng, lat]) => [lat, lng]),
+          ...poly.holes.map((h) => h.map(([lng, lat]) => [lat, lng])),
+        ];
+        L.polygon(ringsLatLng, {
+          color: stroke,
+          weight: 2.5,
+          dashArray: '6, 4',
+          fillColor: stroke,
+          fillOpacity: Math.max(0.12, style.fillOpacity),
+          interactive: false,
+        }).addTo(group);
+
+        const allRings = [poly.outer, ...poly.holes];
+        allRings.forEach((ring, ringIdx) => {
+          const openCount =
+            ring.length > 1 &&
+            ring[0][0] === ring[ring.length - 1][0] &&
+            ring[0][1] === ring[ring.length - 1][1]
+              ? ring.length - 1
+              : ring.length;
+
+          for (let vIdx = 0; vIdx < openCount; vIdx++) {
+            const [lng, lat] = ring[vIdx];
+            const handleIcon = L.divIcon({
+              className: 'aoi-vertex-handle',
+              html: `<div style="width:12px;height:12px;border-radius:50%;background:#ffffff;border:2.5px solid ${stroke};box-shadow:0 1px 4px rgba(15,23,42,0.45);cursor:grab;"></div>`,
+              iconSize: [12, 12],
+              iconAnchor: [6, 6],
+            });
+            const marker = L.marker([lat, lng], {
+              icon: handleIcon,
+              draggable: true,
+              title: 'Arrastra para mover · Clic derecho para eliminar vértice',
+            });
+            marker.on('dragend', () => {
+              const pos = marker.getLatLng();
+              aoiPropsRef.current?.onMoveEditVertex(polyIdx, ringIdx, vIdx, {
+                lat: pos.lat,
+                lng: pos.lng,
+              });
+            });
+            marker.on('contextmenu', (ev) => {
+              L.DomEvent.stop(ev);
+              aoiPropsRef.current?.onDeleteEditVertex(polyIdx, ringIdx, vIdx);
+            });
+            marker.addTo(group);
+          }
+        });
+      });
+    }
+
+    // 3. Borrador de dibujo en curso (círculo, rectángulo o polígono)
+    if (drawDraft.mode !== 'none' && drawDraft.mode !== 'edit_vertices' && drawDraft.vertices.length > 0) {
+      const pts: [number, number][] = drawDraft.vertices.map((v) => [v.lat, v.lng]);
+      if (drawDraft.mode === 'polygon') {
+        if (pts.length >= 2) {
+          L.polyline(pts, {
+            color: stroke,
+            weight: 2.4,
+            dashArray: '5, 4',
+            interactive: false,
+          }).addTo(group);
+        }
+        if (pts.length >= 3) {
+          L.polygon(pts, {
+            color: stroke,
+            weight: 1.5,
+            fillColor: stroke,
+            fillOpacity: 0.16,
+            interactive: false,
+          }).addTo(group);
+        }
+      }
+      pts.forEach((p, idx) => {
+        L.circleMarker(p, {
+          radius: idx === 0 ? 5.5 : 4.5,
+          color: '#ffffff',
+          weight: 2,
+          fillColor: stroke,
+          fillOpacity: 1,
+          interactive: false,
+        }).addTo(group);
+      });
+    }
+
+    // 4. Punto borrador cuando se elige sitio sobre el mapa
+    if (isPickingSiteOnMap && siteDraftCenter) {
+      L.circleMarker([siteDraftCenter.lat, siteDraftCenter.lng], {
+        radius: 6,
+        color: '#ffffff',
+        weight: 2,
+        fillColor: stroke,
+        fillOpacity: 0.9,
+        interactive: false,
+      }).addTo(group);
+    }
+
+    group.addTo(map);
+    aoiLayerGroupRef.current = group;
+
+    return () => {
+      containerEl.style.cursor = '';
+      if (aoiLayerGroupRef.current && map.hasLayer(aoiLayerGroupRef.current)) {
+        map.removeLayer(aoiLayerGroupRef.current);
+      }
+      aoiLayerGroupRef.current = null;
+    };
+  }, [
+    aoiProps?.aoi,
+    aoiProps?.style,
+    aoiProps?.drawDraft,
+    aoiProps?.isPickingSiteOnMap,
+    aoiProps?.siteDraftCenter,
+  ]);
+
+  // Encuadre automático al delimitar o centrar el AOI
+  useEffect(() => {
+    const map = mapRef.current;
+    const req = aoiProps?.fitBoundsRequest;
+    if (!map || !req) return;
+    if (req.nonce === lastAoiFitNonceRef.current) return;
+
+    const validation = validateWgs84Bounds(req.bounds);
+    if (!validation.valid || !validation.bounds) return;
+
+    lastAoiFitNonceRef.current = req.nonce;
+    suppressAutoPanUntilRef.current = Date.now() + 1200;
+
+    const { south, west, north, east } = validation.bounds;
+    map.stop();
+    map.invalidateSize({ pan: false, animate: false });
+    map.fitBounds(
+      L.latLngBounds([south, west], [north, east]),
+      { padding: [42, 42], maxZoom: 15, animate: true }
+    );
+  }, [aoiProps?.fitBoundsRequest]);
 
   return <div ref={containerRef} className="w-full h-full z-0" />;
 };

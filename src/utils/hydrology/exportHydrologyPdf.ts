@@ -27,6 +27,8 @@ interface ExportHydrologyPdfParams {
   activeBasemap: OpenBasemapId;
   viewport: MapViewportSnapshot;
   labelsConfig?: import('../../types/labels').GeographicLabelsConfig;
+  aoi?: import('../../types/aoi').StudyAreaAoi | null;
+  aoiStyle?: import('../../types/aoi').AoiStyleConfig;
 }
 
 function renderDischargeChartDataUrl(discharge: GlofasDischargeData): string | null {
@@ -170,6 +172,8 @@ export async function exportHydrologyPdf({
   activeBasemap,
   viewport,
   labelsConfig,
+  aoi,
+  aoiStyle,
 }: ExportHydrologyPdfParams): Promise<{ wmsCorsNotice: string | null }> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -251,6 +255,8 @@ export async function exportHydrologyPdf({
       width: 2100,
       height: 1400,
       labelsConfig,
+      aoi,
+      aoiStyle,
     });
     wmsCorsNotice = [mapImg.wmsCorsNotice, mapImg.labelsWarning].filter(Boolean).join(' ') || null;
     const mapH = Math.min(92, contentWidth / mapImg.aspectRatio);

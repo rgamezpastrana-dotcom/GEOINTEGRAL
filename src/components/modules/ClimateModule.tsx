@@ -4,11 +4,13 @@ import {
   ArrowLeft,
   FileDown,
   FileSpreadsheet,
+  Info,
   Loader2,
   MapPin,
   Mountain,
 } from 'lucide-react';
-import { LocationReport, NearbyLocality, OpenBasemapId } from '../../types';
+import { Coordinates, LocationReport, NearbyLocality, OpenBasemapId } from '../../types';
+import type { AoiStyleConfig, StudyAreaAoi } from '../../types/aoi';
 import type { Et0Method, GlobalAridityV3Sample } from '../../types/bioclimate';
 import { AppModuleId } from '../../config/modules';
 import { getBasemapDefinition } from '../../config/basemaps';
@@ -24,6 +26,9 @@ interface ClimateModuleProps {
   selectedLocality?: NearbyLocality | null;
   labelsConfig?: import('../../types/labels').GeographicLabelsConfig;
   onLabelsWarning?: (message: string) => void;
+  activeAoi?: StudyAreaAoi | null;
+  aoiStyle?: AoiStyleConfig;
+  onUseAoiCentroid?: (coords: Coordinates, label?: string) => void;
 }
 
 export const ClimateModule: React.FC<ClimateModuleProps> = ({
@@ -34,6 +39,9 @@ export const ClimateModule: React.FC<ClimateModuleProps> = ({
   selectedLocality,
   labelsConfig,
   onLabelsWarning,
+  activeAoi,
+  aoiStyle,
+  onUseAoiCentroid,
 }) => {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [pdfError, setPdfError] = useState<{
@@ -88,6 +96,8 @@ export const ClimateModule: React.FC<ClimateModuleProps> = ({
               mapType: overrideBasemap ?? activeBasemap,
               selectedLocality,
               labelsConfig,
+              aoi: activeAoi ?? null,
+              aoiStyle,
             },
             bioclimateContext
           );
@@ -122,6 +132,41 @@ export const ClimateModule: React.FC<ClimateModuleProps> = ({
 
   return (
     <div className="space-y-4">
+      {activeAoi && (
+        <div className="bg-amber-50/80 border border-amber-200 rounded-xl px-4 py-2.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0">
+            <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="min-w-0 leading-snug">
+              <span className="font-semibold">AOI activo: {activeAoi.name}</span>{' '}
+              <span className="font-mono text-[11px] text-amber-800">
+                ({activeAoi.areaKm2.toLocaleString('es-MX', { maximumFractionDigits: 2 })} km²)
+              </span>
+              . El módulo de <strong>Climatología</strong> consulta normales puntuales (no calcula
+              estadísticas zonales del AOI; para estadísticas zonales bioclimáticas use{' '}
+              <strong>WorldClim 2.1</strong>).
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onUseAoiCentroid && (
+              <button
+                type="button"
+                onClick={() => onUseAoiCentroid(activeAoi.centroid, `Centroide: ${activeAoi.name}`)}
+                className="px-2.5 py-1 rounded-md bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-semibold transition"
+              >
+                Consultar centroide
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onOpenModule('worldclim')}
+              className="px-2 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold transition"
+            >
+              Ir a WorldClim zonal
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Barra de contexto espacial del punto analizado y exportación PDF 300 DPI / CSV */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700">

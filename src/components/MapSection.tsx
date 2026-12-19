@@ -32,6 +32,7 @@ import { OPEN_BASEMAPS, getBasemapDefinition } from '../config/basemaps';
 import { HYPSOMETRIC_CSS_GRADIENT } from '../utils/hypsometricRenderer';
 import {
   LeafletMap,
+  type LeafletAoiOverlayProps,
   type LeafletHydrologyOverlayProps,
   type LeafletReliefOverlayProps,
   type LeafletWorldClimOverlayProps,
@@ -80,6 +81,7 @@ interface MapSectionProps {
   reliefProps?: MapSectionReliefProps;
   hydrologyProps?: LeafletHydrologyOverlayProps;
   worldclimProps?: LeafletWorldClimOverlayProps;
+  aoiProps?: LeafletAoiOverlayProps;
 }
 
 interface ExportCompatibilityErrorState {
@@ -107,6 +109,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
   reliefProps,
   hydrologyProps,
   worldclimProps,
+  aoiProps,
 }) => {
   const [isCrosshairActive, setIsCrosshairActive] = useState(true);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
@@ -239,6 +242,8 @@ export const MapSection: React.FC<MapSectionProps> = ({
           gridFormat: exportGridFormat,
           dpi: exportDpi,
           labelsConfig: activeLabelsConfig,
+          aoi: aoiProps?.aoi ?? null,
+          aoiStyle: aoiProps?.style,
         });
         if (reliefRes?.labelsWarning) {
           setFallbackNotice(reliefRes.labelsWarning);
@@ -257,6 +262,8 @@ export const MapSection: React.FC<MapSectionProps> = ({
           userVectorLayers: hydrologyProps.userVectorLayers,
           importedLayer: hydrologyProps.importedLayer,
           labelsConfig: activeLabelsConfig,
+          aoi: aoiProps?.aoi ?? null,
+          aoiStyle: aoiProps?.style,
         });
         const notice = [wmsCorsNotice, labelsWarning].filter(Boolean).join(' ');
         if (notice) {
@@ -277,6 +284,8 @@ export const MapSection: React.FC<MapSectionProps> = ({
           gridFormat: exportGridFormat,
           dpi: exportDpi,
           labelsConfig: activeLabelsConfig,
+          aoi: aoiProps?.aoi ?? null,
+          aoiStyle: aoiProps?.style,
         });
         if (mapRes?.labelsWarning) {
           setFallbackNotice(mapRes.labelsWarning);
@@ -724,6 +733,75 @@ export const MapSection: React.FC<MapSectionProps> = ({
         </div>
       )}
 
+      {/* Barra contextual interactiva cuando el usuario dibuja, edita vértices o selecciona sitio para el AOI */}
+      {aoiProps && (aoiProps.isPickingSiteOnMap || aoiProps.drawDraft.mode !== 'none') && (
+        <div
+          id="aoi-draw-hud-bar"
+          className="bg-emerald-50 border-b border-emerald-200 px-4 py-2 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-semibold text-emerald-900 whitespace-nowrap">
+              {aoiProps.isPickingSiteOnMap
+                ? 'Selección de sitio AOI:'
+                : aoiProps.drawDraft.mode === 'circle'
+                  ? 'Dibujo AOI (Círculo geodésico):'
+                  : aoiProps.drawDraft.mode === 'rectangle'
+                    ? 'Dibujo AOI (Rectángulo):'
+                    : aoiProps.drawDraft.mode === 'polygon'
+                      ? 'Dibujo AOI (Polígono):'
+                      : 'Edición de vértices del AOI:'}
+            </span>
+            <span className="text-emerald-800 truncate">
+              {aoiProps.isPickingSiteOnMap
+                ? 'Haz clic sobre el mapa para fijar el centro del sitio.'
+                : aoiProps.drawDraft.mode === 'circle'
+                  ? aoiProps.drawDraft.vertices.length === 0
+                    ? 'Haz clic para marcar el centro del círculo.'
+                    : 'Mueve el cursor y haz clic para fijar el radio geodésico.'
+                  : aoiProps.drawDraft.mode === 'rectangle'
+                    ? aoiProps.drawDraft.vertices.length === 0
+                      ? 'Haz clic en la primera esquina del rectángulo.'
+                      : 'Haz clic en la esquina opuesta para completar el rectángulo.'
+                    : aoiProps.drawDraft.mode === 'polygon'
+                      ? `Haz clic para añadir vértices (${aoiProps.drawDraft.vertices.length} marcados; doble clic o «Finalizar» para cerrar).`
+                      : 'Arrastra cualquier vértice para moverlo · Clic derecho sobre un vértice para eliminarlo.'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {aoiProps.drawDraft.mode !== 'edit_vertices' && aoiProps.drawDraft.vertices.length > 0 && (
+              <button
+                type="button"
+                onClick={aoiProps.onUndoDrawVertex}
+                className="px-2 py-1 rounded border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-900 text-[11px] font-medium flex items-center gap-1"
+              >
+                <Undo2 className="w-3 h-3" />
+                Deshacer
+              </button>
+            )}
+            {((aoiProps.drawDraft.mode === 'polygon' && aoiProps.drawDraft.vertices.length >= 3) ||
+              aoiProps.drawDraft.mode === 'edit_vertices') && (
+              <button
+                id="aoi-hud-finish-btn"
+                type="button"
+                onClick={aoiProps.onFinishDraw}
+                className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1"
+              >
+                <Check className="w-3 h-3" />
+                {aoiProps.drawDraft.mode === 'edit_vertices' ? 'Guardar vértices' : 'Finalizar polígono'}
+              </button>
+            )}
+            <button
+              id="aoi-hud-cancel-btn"
+              type="button"
+              onClick={aoiProps.onCancelDraw}
+              className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-medium"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Barra contextual de dibujo interactivo cuando hay una herramienta de relieve activa */}
       {reliefProps && reliefProps.isReliefModuleActive && reliefProps.activeTool !== 'point' && (
         <div className="bg-sky-50 border-b border-sky-200 px-4 py-2 text-xs text-sky-900 flex flex-wrap items-center justify-between gap-2">
@@ -894,6 +972,7 @@ export const MapSection: React.FC<MapSectionProps> = ({
             reliefProps={reliefProps}
             hydrologyProps={hydrologyProps}
             worldclimProps={worldclimProps}
+            aoiProps={aoiProps}
             labelsConfig={activeLabelsConfig}
             onLabelsError={handleLabelsLoadError}
           />

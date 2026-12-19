@@ -29,6 +29,8 @@ export interface ClimatePdfMapContext {
   mapType: OpenBasemapId;
   selectedLocality?: NearbyLocality | null;
   labelsConfig?: import('../types/labels').GeographicLabelsConfig;
+  aoi?: import('../types/aoi').StudyAreaAoi | null;
+  aoiStyle?: import('../types/aoi').AoiStyleConfig;
 }
 
 export interface ClimatePdfBioclimateContext {
@@ -635,6 +637,8 @@ export async function exportClimateModuleToPdf300Dpi(
       selectedLocality: mapContext.selectedLocality,
       terrestrialRoute: report.terrestrialRoute,
       labelsConfig: mapContext.labelsConfig,
+      aoi: mapContext.aoi,
+      aoiStyle: mapContext.aoiStyle,
     });
   }
 

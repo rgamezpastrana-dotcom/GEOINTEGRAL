@@ -790,6 +790,7 @@ export function useReliefAnalysis(
     surfaceResult,
     isAnalyzingSurface,
     surfaceProgress,
+    executeSurfaceAnalysis,
     rerunSurfaceAnalysis,
     cancelSurfaceAnalysis,
     clearSurfaceAnalysis,

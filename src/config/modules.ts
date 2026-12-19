@@ -1,4 +1,10 @@
-export type AppModuleId = 'territorial' | 'climate' | 'relief' | 'hydrology' | 'worldclim';
+export type AppModuleId =
+  | 'aoi'
+  | 'territorial'
+  | 'climate'
+  | 'relief'
+  | 'hydrology'
+  | 'worldclim';
 
 export interface AppModuleDefinition {
   id: AppModuleId;
@@ -13,6 +19,13 @@ export interface AppModuleDefinition {
  * basta con añadir su identificador a AppModuleId, registrarlo aquí y montar su componente en App.tsx.
  */
 export const APP_MODULES: readonly AppModuleDefinition[] = [
+  {
+    id: 'aoi',
+    label: 'Área de estudio (AOI)',
+    shortLabel: 'Área de estudio',
+    description:
+      'Delimitación centralizada del área de estudio por sitio y buffer geodésico, dibujo en mapa, importación vectorial (GeoJSON/KML/KMZ/Shapefile) o unidades territoriales oficiales (INEGI, CONANP, CONAGUA)',
+  },
   {
     id: 'territorial',
     label: 'Análisis Territorial y Geodesia',

@@ -1,5 +1,14 @@
 import React from 'react';
-import { Compass, CloudSun, Mountain, Droplets, Layers, Loader2, LayoutGrid } from 'lucide-react';
+import {
+  Compass,
+  CloudSun,
+  Mountain,
+  Droplets,
+  Layers,
+  Loader2,
+  LayoutGrid,
+  Scan,
+} from 'lucide-react';
 import { APP_MODULES, AppModuleId } from '../config/modules';
 import { LocationReport } from '../types';
 
@@ -8,6 +17,7 @@ interface ModuleNavBarProps {
   onSelectModule: (moduleId: AppModuleId) => void;
   report: LocationReport | null;
   isLoading: boolean;
+  aoiBadge?: string | null;
   hydrologyBadge?: string | null;
   worldclimBadge?: string | null;
 }
@@ -17,10 +27,18 @@ export const ModuleNavBar: React.FC<ModuleNavBarProps> = ({
   onSelectModule,
   report,
   isLoading,
+  aoiBadge,
   hydrologyBadge,
   worldclimBadge,
 }) => {
   const renderIcon = (id: AppModuleId, isActive: boolean) => {
+    if (id === 'aoi') {
+      return (
+        <Scan
+          className={`w-4 h-4 shrink-0 ${isActive ? 'text-emerald-600' : 'text-slate-400'}`}
+        />
+      );
+    }
     if (id === 'climate') {
       return (
         <CloudSun
@@ -57,6 +75,14 @@ export const ModuleNavBar: React.FC<ModuleNavBarProps> = ({
   };
 
   const renderBadge = (id: AppModuleId) => {
+    if (id === 'aoi') {
+      return aoiBadge ? (
+        <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 whitespace-nowrap">
+          {aoiBadge}
+        </span>
+      ) : null;
+    }
+
     if (id === 'hydrology' && hydrologyBadge) {
       return (
         <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200/80 whitespace-nowrap">

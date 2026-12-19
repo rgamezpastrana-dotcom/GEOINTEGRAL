@@ -109,6 +109,8 @@ interface WorldClimModuleProps {
   onClearBatch: () => void;
   onClearSessionPoints: () => void;
   onFitToBounds: (bounds: GeoBounds) => void;
+  activeAoi?: import('../../types/aoi').StudyAreaAoi | null;
+  onAnalyzeActiveAoi?: () => void;
 }
 
 export const WorldClimModule: React.FC<WorldClimModuleProps> = ({
@@ -164,6 +166,8 @@ export const WorldClimModule: React.FC<WorldClimModuleProps> = ({
   onClearBatch,
   onClearSessionPoints,
   onFitToBounds,
+  activeAoi,
+  onAnalyzeActiveAoi,
 }) => {
   const [exportBusy, setExportBusy] = useState<string | null>(null);
   const [exportMessage, setExportMessage] = useState<{
@@ -683,6 +687,36 @@ export const WorldClimModule: React.FC<WorldClimModuleProps> = ({
       {/* 1. VISUALIZACIÓN CARTOGRÁFICA DE LAS 19 VARIABLES                     */}
       {/* ===================================================================== */}
       <ModuleControls>
+        {activeAoi && onAnalyzeActiveAoi && (
+          <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl p-3 mb-3 text-xs text-indigo-950 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] font-bold uppercase tracking-wide text-indigo-700">
+                  Área de estudio compartida (AOI)
+                </div>
+                <div className="font-semibold text-slate-900 truncate">{activeAoi.name}</div>
+                <div className="text-[10px] font-mono tabular-nums text-indigo-800">
+                  {activeAoi.areaKm2.toLocaleString('es-MX', { maximumFractionDigits: 2 })} km² ·{' '}
+                  {activeAoi.sourceName}
+                </div>
+              </div>
+            </div>
+            <button
+              id="worldclim-run-aoi-zonal-btn"
+              type="button"
+              disabled={isComputingZonal}
+              onClick={onAnalyzeActiveAoi}
+              className="w-full py-1.5 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 transition"
+            >
+              {isComputingZonal ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Pentagon className="w-3.5 h-3.5" />
+              )}
+              <span>Calcular estadísticas zonales (19 BIO) del AOI activo</span>
+            </button>
+          </div>
+        )}
 <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
           <div>
